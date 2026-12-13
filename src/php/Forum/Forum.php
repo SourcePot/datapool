@@ -13,7 +13,7 @@ namespace SourcePot\Datapool\Forum;
 class Forum implements \SourcePot\Datapool\Interfaces\App,\SourcePot\Datapool\Interfaces\Haystack{
     
     private const APP_ACCESS='ALL_MEMBER_R';
-    private const INIT_ENTRIES_TO_SHOW_TIMESPAN=7776000; // in seconds
+    private const RECENT_ENTRIES_DAYS=90; // "Past ... days" selection, shown when no year is selected
     
     private $oc;
     
@@ -26,7 +26,7 @@ class Forum implements \SourcePot\Datapool\Interfaces\App,\SourcePot\Datapool\In
     public $definition=[
         'Content'=>[
             'Message'=>[
-                '@tag'=>'textarea','@placeholder'=>'e.g. This was a great day 😁','@rows'=>'10','@cols'=>'60','@cols'=>'50','@minlength'=>'1','@default'=>'','@filter'=>FILTER_DEFAULT,'@id'=>'newforumentry','@hideKeys'=>TRUE,'@style'=>['font-size'=>'1.2rem'],
+                '@tag'=>'textarea','@placeholder'=>'e.g. This was a great day 😁','@rows'=>'10','@cols'=>'50','@minlength'=>'1','@default'=>'','@filter'=>FILTER_DEFAULT,'@id'=>'newforumentry','@hideKeys'=>TRUE,'@style'=>['font-size'=>'1.2rem'],
             ],
             '@hideCaption'=>FALSE,
         ],
@@ -70,62 +70,58 @@ class Forum implements \SourcePot\Datapool\Interfaces\App,\SourcePot\Datapool\In
         if ($arr===TRUE){
             return ['Category'=>'Forum','Emoji'=>'&#9993;','Label'=>'Forum','Read'=>self::APP_ACCESS,'Class'=>__CLASS__];
         } else {
-            $arr=$this->addYearSelector2menu($arr);
+            [$arr,$selectedYear]=$this->addYearSelector2menu($arr);
             $entryHtml=$this->newEntryHtml();
-            $entryHtml.=$this->loadForumEntries();
+            $entryHtml.=$this->loadForumEntries($selectedYear);
             $arr['toReplace']['{{content}}']=$entryHtml;
             return $arr;
         }
     }
     
-    private function addYearSelector2menu($arr)
+    /**
+    * Adds the year selector to the menu bar and returns [$arr, selected year]. An empty year selects the recent entries.
+    */
+    private function addYearSelector2menu(array $arr):array
     {
         $selectedYear=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'Year','');
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,__FUNCTION__);
         if (isset($formData['cmd']['select'])){
-            $selectedYear=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,'Year',$formData['val']['Year']);
+            $selectedYear=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,'Year',$formData['val']['Year']??'');
         }
         // get selector
-        $options=[''=>'Past 90 days'];
+        $options=[''=>'Past '.self::RECENT_ENTRIES_DAYS.' days'];
         $startYear=intval(date('Y'));
         for($year=$startYear;$year>$startYear-10;$year--){
             $options[$year]='Year '.$year;
         }
         $arr['toReplace']['{{firstMenuBarExt}}']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->select(['options'=>$options,'selected'=>$selectedYear,'key'=>['Year'],'hasSelectBtn'=>TRUE,'class'=>'menu','callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__]);
-        return $arr;
+        return [$arr,strval($selectedYear)];
     }
     
     private function newEntryHtml()
     {
-        $draftSelector=['Source'=>$this->entryTable,'Folder'=>'Draft','Owner'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId()];
-        $draftSelector=$this->oc['SourcePot\Datapool\Foundation\Database']->addType2entry($draftSelector);
-        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($draftSelector) as $entry){
-            if ($entry['isSkipRow']){continue;}
-            $forumEntry=$entry;
-        }
-        if (empty($forumEntry)){
-            $forumEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->unifyEntry($draftSelector,TRUE);
-        }
+        // the form always starts with a new entry, unifyEntry() files it in folder "Sent"
+        $forumEntry=['Source'=>$this->entryTable,'Owner'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId()];
+        $forumEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->unifyEntry($forumEntry,TRUE);
         $forumEntry['File upload extract archive']=FALSE;
         $forumEntry['File upload extract email parts']=FALSE;
         $html=$this->oc['SourcePot\Datapool\Foundation\Definitions']->entry2form($forumEntry,FALSE);
-        $html.=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Emojis for '.__FUNCTION__,'generic',$draftSelector,['method'=>'emojis','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder','target'=>'newforumentry'],['style'=>['clear'=>'both','margin'=>'1rem','width'=>'auto']]);
+        $html.=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Emojis for '.__FUNCTION__,'generic',['Source'=>$this->entryTable,'disableAutoRefresh'=>TRUE],['method'=>'emojis','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder','target'=>'newforumentry'],['style'=>['clear'=>'both','margin'=>'1rem','width'=>'auto']]);
         $html=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app(['html'=>$html,'icon'=>'&#9993;','class'=>'forum']);
         return $html;
     }
     
-    private function loadForumEntries()
+    private function loadForumEntries(string $selectedYear):string
     {
         $forumSelector=['Source'=>$this->entryTable,'Folder'=>'Sent'];
-        $selectedYear=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'Year','');
         if (!empty($selectedYear)){
             $forumSelector['Date']=$selectedYear.'-%';
         } else {
-            $forumSelector['Date>']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('@'.strval(time()-self::INIT_ENTRIES_TO_SHOW_TIMESPAN));;
+            $forumSelector['Date>']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('@'.strval(time()-self::RECENT_ENTRIES_DAYS*86400));
         }
         $html='';
+        $waiting=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>'','keep-element-content'=>TRUE,'class'=>'container-busy','style'=>['position'=>'relative','display'=>'unset','width'=>'100vw','height'=>'20vh']]);
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($forumSelector,FALSE,'Read','Date',FALSE) as $entry){
-            $waiting=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>'','keep-element-content'=>TRUE,'class'=>'container-busy','style'=>['position'=>'relative','display'=>'unset','width'=>'100vw','height'=>'20vh']]);
             $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>$waiting,'keep-element-content'=>TRUE,'function'=>'loadEntry','source'=>$entry['Source'],'entry-id'=>$entry['EntryId'],'class'=>'forum','style'=>['clear'=>'none']]);
             $html.=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Comments for '.$entry['EntryId'],'generic',$entry,['method'=>'comments','classWithNamespace'=>'SourcePot\Datapool\Foundation\Container'],['class'=>'comment','style'=>[]]);
         }
@@ -148,21 +144,17 @@ class Forum implements \SourcePot\Datapool\Interfaces\App,\SourcePot\Datapool\In
 
     public function query(string $query, int $limit=10, array $tags=[], string $language=''):array
     {
-        $index=0;
+        // search the message and the file data, newest first; an entry matching both is returned once
         $entries=[];
-        $selector=['Source'=>$this->entryTable,'Content'=>'%'.$query.'%'];
-        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Date',FALSE,$limit) as $entry){
-            $entries[$index]=$entry;
-            $entries[$index]['sample']=$this->oc['SourcePot\Datapool\Foundation\Haystack']->getQuerySampleText($entry,'Content',$query);
-            $index++;
+        foreach(['Content','Params'] as $column){
+            $selector=['Source'=>$this->entryTable,$column=>'%'.$query.'%'];
+            foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Date',FALSE,$limit) as $entry){
+                if (isset($entries[$entry['EntryId']])){continue;}
+                $entry['sample']=$this->oc['SourcePot\Datapool\Foundation\Haystack']->getQuerySampleText($entry,$column,$query);
+                $entries[$entry['EntryId']]=$entry;
+            }
         }
-        $selector=['Source'=>$this->entryTable,'Params'=>'%'.$query.'%'];
-        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Params',TRUE,$limit) as $entry){
-            $entries[$index]=$entry;
-            $entries[$index]['sample']=$this->oc['SourcePot\Datapool\Foundation\Haystack']->getQuerySampleText($entry,'Params',$query);
-            $index++;
-        }
-        return $entries;
+        return array_values($entries);
     }
 }
 ?>

@@ -9,55 +9,82 @@ jQuery(document).ready(function(){
         return dtFormat.format(new Date(timestamp*1000));
     }
 
-    /** HTML-CONTAINER MANAGEMENT **/	
+    /** HTML-CONTAINER MANAGEMENT **/
     function containerBusy(containerId,isBusy){
-        if (isBusy===true){
-            jQuery('div[busy-id=busy-'+containerId+']').show();
-        } else {
-            jQuery('div[busy-id=busy-'+containerId+']').hide();
-        }
+        jQuery('div[busy-id=busy-'+containerId+']').toggle(isBusy===true);
     }
 
-    var containerArr=[];
-    function initContainerArr(){
-        jQuery('article[container-id]').each(function(containerIndex){
-            let containerId=jQuery(this).attr('container-id');
-            containerArr.push(containerId);
-        });
+    /* Returns the ids of all containers on the page matching the selector, e.g. 'article[container-id][monitor-interval]' */
+    function getContainerIds(selector='article[container-id]'){
+        return jQuery(selector).map(function(){
+            return jQuery(this).attr('container-id');
+        }).get();
     }
 
-    var containerMonitorBusy=false;
-    function containerMonitor(){
-        if (containerMonitorBusy){return false;}
-        if (containerArr.length==0){
-            initContainerArr();
-            if (containerArr.length==0){return true;}
-        }
-        containerMonitorBusy=true;
-        var containerId=containerArr.pop();
+    /** CONTAINER MONITOR: reloads containers whose data changed **/
+    var monitorBusy=false;
+    function containersMonitor(containerIds){
+        if (monitorBusy || containerIds.length==0){return false;}
+        monitorBusy=true;
         jQuery.ajax({method:"POST",
                     url:'js.php',
-                    context:document.body,
-                    data:{'function':'containerMonitor','container-id':containerId},
+                    data:{'function':'containersMonitor','container-ids':containerIds},
                     dataType: "json"
                 }).done(function(data){
-                    if (!data['arr']['isUp2date']){
-                        containerId=data['arr']['container-id'];
-                        data=jQuery(data).serializeArray();
-                        reloadContainer(containerId,data);
-                    }
+                    let outdated=(data['arr']||{})['outdated']||[];
+                    outdated.forEach(function(containerId){
+                        reloadContainer(containerId);
+                    });
                 }).fail(function(data){
-                    console.log(data);	
+                    console.log(data);
                 }).always(function(){
-                    containerMonitorBusy=false;
+                    monitorBusy=false;
                 });
         return true;
     }
-    let attachedEvents={};
-    attachMissingContainerEvents()
-    function attachMissingContainerEvents(){
-        jQuery('article[container-id]').each(function(containerIndex){
+    /* Checks one container after the other, all containers of the page in turn */
+    var roundRobinIds=[];
+    function monitorNextContainer(){
+        if (monitorBusy){return false;}
+        if (roundRobinIds.length==0){
+            roundRobinIds=getContainerIds();
+            if (roundRobinIds.length==0){return false;}
+        }
+        return containersMonitor([roundRobinIds.pop()]);
+    }
+    /* Containers with the attribute monitor-interval (seconds) are checked at that interval, e.g. the chat list */
+    var monitorLastCheck={};
+    function monitorFastContainers(){
+        if (monitorBusy){return false;}
+        let now=Date.now(),containerIds=[];
+        jQuery('article[container-id][monitor-interval]').each(function(){
             let containerId=jQuery(this).attr('container-id');
+            let interval=1000*Math.max(1,parseFloat(jQuery(this).attr('monitor-interval'))||0);
+            if (now-(monitorLastCheck[containerId]||0)>=interval){
+                monitorLastCheck[containerId]=now;
+                containerIds.push(containerId);
+            }
+        });
+        return containersMonitor(containerIds);
+    }
+    /* After a form was submitted in one container, other containers may show the changed data, e.g. a new chat message */
+    function checkOtherContainers(exceptContainerId){
+        containersMonitor(getContainerIds().filter(function(containerId){
+            return containerId!==exceptContainerId;
+        }));
+    }
+
+    /** CONTAINER EVENTS **/
+    // [elements, event, Enter key only]: these events reload the container by clicking its reload button
+    const RELOAD_TRIGGERS=[
+        ['textarea,[type=text],[type=password],[type=email],[type=tel],[type=file]','focusout',false],
+        ['[type=date],[type=datetime-local],[type=range],[type=checkbox],select','change',false],
+        ['[type=date],[type=datetime-local],[type=text]','keypress',true],
+    ];
+    let attachedEvents={};
+    attachMissingContainerEvents();
+    function attachMissingContainerEvents(){
+        getContainerIds().forEach(function(containerId){
             if (attachedEvents[containerId]===undefined){
                 attachEventsToContainer(containerId);
                 attachedEvents[containerId]=true;
@@ -66,56 +93,23 @@ jQuery(document).ready(function(){
     }
     function attachEventsToContainer(containerId){
         let wrapper=jQuery('article[container-id='+containerId+']');
-        jQuery(wrapper).find('[type=submit],button').each(function(i){
-            if (jQuery(this).attr('excontainer')===undefined){
-                jQuery(this).unbind('click');
-                jQuery(this).on('click',function(e){
+        wrapper.find('[type=submit],button').not('[excontainer]').off('click').on('click',function(e){
+            e.preventDefault();
+            e.stopPropagation();
+            submitForm(this,containerId);
+        });
+        RELOAD_TRIGGERS.forEach(function([elements,eventName,enterOnly]){
+            wrapper.find(elements).not('[excontainer]').off(eventName).on(eventName,function(e){
+                if (enterOnly){
+                    if (e.which!=13){return;}
                     e.preventDefault();
                     e.stopPropagation();
-                    submitForm(this,containerId);
-                });
-            }
-        });
-        jQuery(wrapper).find('textarea,[type=text],[type=password],[type=email],[type=tel],[type=file]').each(function(i){
-            if (jQuery(this).attr('excontainer')===undefined){
-                jQuery(this).unbind('focusout');
-                jQuery(this).focusout(function(e){
-                    jQuery('button[container-id=btn-'+containerId+']').click();
-                });
-            }
-        });
-        jQuery(wrapper).find('[type=date],[type=datetime-local],[type=range],[type=checkbox]').each(function(i){
-            if (jQuery(this).attr('excontainer')===undefined){
-                jQuery(this).unbind('change');
-                jQuery(this).on('change',function(e){
-                    jQuery('button[container-id=btn-'+containerId+']').click();
-                });
-            }
-        });
-        jQuery(wrapper).find('[type=date],[type=datetime-local],[type=text]').each(function(i){
-            if (jQuery(this).attr('excontainer')===undefined){
-                jQuery(this).unbind('keypress');
-                jQuery(this).on('keypress',function(e){
-                    if (e.which==13){
-                        e.preventDefault();
-                        e.stopPropagation();
-                        jQuery('button[container-id=btn-'+containerId+']').click();
-                    }
-                });
-            }
-        });
-        jQuery(wrapper).find('select').each(function(i){
-            if (jQuery(this).attr('excontainer')===undefined){
-                jQuery(this).unbind('change');
-                jQuery(this).on('change',function(e){
-                    e.preventDefault();
-                    e.stopPropagation();
-                    jQuery('button[container-id=btn-'+containerId+']').click();
-                });
-            }
+                }
+                jQuery('button[container-id=btn-'+containerId+']').click();
+            });
         });
     }
-    function reloadContainer(containerId,data){
+    function reloadContainer(containerId){
         var formData=new FormData();
         formData.append('function','container');
         formData.append('container-id',containerId);
@@ -123,14 +117,13 @@ jQuery(document).ready(function(){
         checkToolboxUpdate(containerId);
     }
     function submitForm(trigger,containerId){
-        containerBusy(containerId,true);
         var formData=new FormData($('form')[0]);
         formData.append(trigger.name,trigger.value);
         formData.append('function','container');
         formData.append('container-id',containerId);
-        postRequest(containerId,formData);
+        postRequest(containerId,formData,true);
     }
-    function postRequest(containerId,data){
+    function postRequest(containerId,data,checkOthers=false){
         containerBusy(containerId,true);
         $.ajax({
             url:'js.php',
@@ -139,45 +132,30 @@ jQuery(document).ready(function(){
             cache: false,
             contentType: false,
             processData: false,
-            xhr: function(){
-                var myXhr=$.ajaxSettings.xhr();
-                if (myXhr.upload){
-                    myXhr.upload.addEventListener('progress',function(e){
-                        //console.log(e.loaded+' '+e.total);
-                    },false);		
-                    myXhr.addEventListener('load',function(e){
-                        try{
-                            var jsonResp=JSON.parse(this.response);
-                        } catch(e){
-                            var jsonResp={'html':this.response};
-                        }
-                        jQuery('article[container-id='+containerId+']').replaceWith(jsonResp['html']);
-                        attachEventsToContainer(containerId);
-                        jQuery('[id=js-refresh]').click();
-                        addPlotHoverFeatures(containerId);
-                        containerBusy(containerId,false);
-                    },false);
-                    myXhr.addEventListener('error',function(e){
-                        console.log(this.response);
-                    },false);
-                    myXhr.addEventListener('loaded',function(e){
-                        containerBusy(containerId,false);
-                    },false);
-                }				
-                return myXhr;
+            dataType: 'text'
+        }).done(function(response){
+            let jsonResp;
+            try{
+                jsonResp=JSON.parse(response);
+            } catch(e){
+                jsonResp={'html':response};
             }
-        });	
-    }
-    /** Plots **/
-    jQuery('div.signal-bar').hover(function(){
-        hoveringSignalBar(jQuery(this));
-    });
-
-    function addPlotHoverFeatures(containerId){
-        jQuery('article[container-id='+containerId+'] div.signal-bar').hover(function(){
-            hoveringSignalBar(this);
+            jQuery('article[container-id='+containerId+']').replaceWith(jsonResp['html']);
+            attachEventsToContainer(containerId);
+            jQuery('[id=js-refresh]').click();
+            if (checkOthers){checkOtherContainers(containerId);}
+        }).fail(function(xhr){
+            console.log(xhr.responseText);
+        }).always(function(){
+            containerBusy(containerId,false);
         });
     }
+
+    /** Plots **/
+    // delegated, so it also works for plots in containers loaded later
+    jQuery(document).on('mouseenter','div.signal-bar',function(){
+        hoveringSignalBar(this);
+    });
 
     function hoveringSignalBar(bar){
         // get bar & plot id
@@ -209,16 +187,17 @@ jQuery(document).ready(function(){
         }
     }
 
-	let heartbeats=0;
-	(function heartbeat(){
-    	setTimeout(heartbeat,100);
-		heartbeats++;
+    let heartbeats=0;
+    (function heartbeat(){
+        setTimeout(heartbeat,100);
+        heartbeats++;
         if (heartbeats%6===0){
-            containerMonitor();
-        } else if (heartbeats%5===0){
-            
+            monitorNextContainer();
         }
-	})();
+        if (heartbeats%5===0){
+            monitorFastContainers();
+        }
+    })();
 
     jQuery('[id=js-refresh]').on('click',function(element){
         attachMissingContainerEvents();

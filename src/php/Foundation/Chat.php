@@ -13,6 +13,8 @@ namespace SourcePot\Datapool\Foundation;
 class Chat implements \SourcePot\Datapool\Interfaces\HomeApp{
     
     private const Expires='P30D';
+    // seconds between checks for new chat messages by the browser
+    private const MONITOR_INTERVAL=2;
     
     private $oc=[];
 
@@ -56,10 +58,15 @@ class Chat implements \SourcePot\Datapool\Interfaces\HomeApp{
         $chatEntry=['Source'=>$this->entryTable,'Owner'=>'SYSTEM','Group'=>$this->currentUser['EntryId'],'Name'=>str_pad(strval(time()),20,'0',STR_PAD_LEFT),'Read'=>'ALL_MEMBER_R','Write'=>'ALL_CONTENTADMIN_R'];
         $chatEntry['Folder']=$this->currentUser['EntryId'];
         $chatEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($chatEntry);
+        // keep the "Member chat" details open while the user works with the form, close it after a message was sent
+        $appOpen=!empty($formData['cmd']);
         if (isset($formData['cmd']['send']) && !empty($formData['val']['new'])){
             $chatEntry['Expires']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now',self::Expires);
             $chatEntry['Content']=['Message'=>$formData['val']['new'],];
             $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($chatEntry,TRUE);
+            // message sent: empty the textarea and close the details
+            unset($formData['val']['new']);
+            $appOpen=FALSE;
         }
         $arr['html']=$arr['html']??'';
         $matrix=[];
@@ -67,7 +74,9 @@ class Chat implements \SourcePot\Datapool\Interfaces\HomeApp{
         $matrix['Msg']['value']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'textarea','element-content'=>$formData['val']['new']??'','placeholder'=>'e.g. This was a great day 😁','keep-element-content'=>TRUE,'class'=>'chat','id'=>$chatEntry['EntryId'],'key'=>['new'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'excontainer'=>TRUE]);
         $matrix['Emoji']['value']=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Emojis for new entry '.$chatEntry['EntryId'],'generic',$chatEntry,['method'=>'emojis','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder','target'=>$chatEntry['EntryId']]);
         $matrix['']['value']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'button','element-content'=>'Send','key'=>['send'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction']]);
-        $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'hideHeader'=>TRUE,'hideKeys'=>TRUE,'keep-element-content'=>TRUE,'caption'=>'']);
+        $tableHtml=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'hideHeader'=>TRUE,'hideKeys'=>TRUE,'keep-element-content'=>TRUE,'caption'=>'']);
+        // the details are part of the container, so every reload sets their open state
+        $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app(['html'=>$tableHtml,'icon'=>'&#9993; Member chat','class'=>'forum','open'=>$appOpen]);
         return $arr;
     }
 
@@ -101,10 +110,10 @@ class Chat implements \SourcePot\Datapool\Interfaces\HomeApp{
     {
         $element=['element-content'=>''];
         $element['element-content'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h1','element-content'=>'Chat','keep-element-content'=>TRUE]);
-        $newEntryHtml=$this->oc['SourcePot\Datapool\Foundation\Container']->container('New entry'.__CLASS__.__FUNCTION__,'generic',['Source'=>$this->entryTable],['method'=>'newEntryHtml','classWithNamespace'=>__CLASS__,'target'=>'newforumentry'],['style'=>['margin'=>'0','border'=>'none']]);
-        $element['element-content'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app(['html'=>$newEntryHtml,'icon'=>'&#9993; Member chat','class'=>'forum']);
+        $newEntryHtml=$this->oc['SourcePot\Datapool\Foundation\Container']->container('New entry'.__CLASS__.__FUNCTION__,'generic',['Source'=>$this->entryTable,'disableAutoRefresh'=>TRUE],['method'=>'newEntryHtml','classWithNamespace'=>__CLASS__,'target'=>'newforumentry'],['style'=>['margin'=>'0','border'=>'none']]);
+        $element['element-content'].=$newEntryHtml;
         $selector=['Source'=>$this->entryTable,'disableAutoRefresh'=>FALSE];
-        $element['element-content'].=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Chat '.__CLASS__.__FUNCTION__,'generic',$selector,['method'=>'getChat','classWithNamespace'=>__CLASS__,'target'=>'newforumentry'],['style'=>['margin'=>'0','border'=>'none']]);
+        $element['element-content'].=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Chat '.__CLASS__.__FUNCTION__,'generic',$selector,['method'=>'getChat','classWithNamespace'=>__CLASS__,'target'=>'newforumentry'],['style'=>['margin'=>'0','border'=>'none'],'monitor-interval'=>self::MONITOR_INTERVAL]);
         return $element;
     }
     

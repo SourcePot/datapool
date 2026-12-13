@@ -99,20 +99,12 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                     $sql='OPTIMIZE TABLE `'.$toDo['table'].'`;';
                     $stmt=$this->executeStatement($sql,[]);
                     $vars['OPTIMIZE TABLE'][$toDo['table']]=$stmt->fetchAll(\PDO::FETCH_ASSOC);
-                    // update signal
-                    $params=['yMin'=>0];
-                    $params['description']='Each data point represents a table optimisation. The data value represents the time consumption & the label the table name';
-                    $params['label']=$toDo['table'];
-                    $this->oc['SourcePot\Datapool\Foundation\Signals']->updateSignal(__CLASS__,__FUNCTION__,'Time consumption table optimization [ms]',round((hrtime(TRUE)-$startTime)/1000000),'int',$params);    
+                    $this->addTimeConsumptionSignal('Time consumption table optimization [ms]','table optimisation',$toDo['table'],$startTime);
                 }
             } else if ($toDo['action']==='Table refreshed indices'){
                 $this->dropTableIndices($toDo['table']);
                 $this->setTableIndices($toDo['table']);
-                // update signal
-                $params=['yMin'=>0];
-                $params['description']='Each data point represents a table optimisation. The data value represents the time consumption & the label the table name';
-                $params['label']=$toDo['table'];
-                $this->oc['SourcePot\Datapool\Foundation\Signals']->updateSignal(__CLASS__,__FUNCTION__,'Time consumption refreshing table indices [ms]',round((hrtime(TRUE)-$startTime)/1000000),'int',$params);
+                $this->addTimeConsumptionSignal('Time consumption refreshing table indices [ms]','refresh of the table indices',$toDo['table'],$startTime);
             } else if ($toDo['action']==='Table deleted expired entries'){
                 $toDo['table']='';
                 foreach($GLOBALS['dbInfo'] as $table=>$template){
@@ -135,6 +127,16 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         $vars['html']='<h3>'.$vars['action'].'</h3>';
         $vars['Last run']=time();
         return $vars;
+    }
+
+    /**
+    * Adds a data point to the time consumption signal of a table maintenance action, the label is the table name.
+    */
+    private function addTimeConsumptionSignal(string $signalName,string $actionDescription,string $table,int|float $startTime):void
+    {
+        $params=['yMin'=>0,'label'=>$table];
+        $params['description']='Each data point represents a '.$actionDescription.'. The data value represents the time consumption & the label the table name';
+        $this->oc['SourcePot\Datapool\Foundation\Signals']->updateSignal(__CLASS__,'job',$signalName,round((hrtime(TRUE)-$startTime)/1000000),'int',$params);
     }
 
     public function getDbStatus():string|bool
@@ -254,10 +256,18 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
     
     public function getTableIndices(string $table):array
     {
-        $indices=[];
         if ($this->isValidTable($table) === FALSE){
-            return $indices;
+            return [];
         }
+        return $this->fetchTableIndices($table);
+    }
+
+    /**
+    * Returns the indices of a table, the table name must have been validated by the caller.
+    */
+    private function fetchTableIndices(string $table):array
+    {
+        $indices=[];
         $stmt=$this->executeStatement("SHOW INDEXES FROM `".$table."`;",[]);
         while($row=$stmt->fetch(\PDO::FETCH_ASSOC)){
             $indices[$row["Key_name"]]=$row;
@@ -300,14 +310,24 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         if ($this->isValidTable($table) === FALSE){
             return FALSE;
         }
-        $context=['table'=>$table,'class'=>__CLASS__,'function'=>__FUNCTION__,'dropped'=>''];
+        $context=['table'=>$table,'class'=>__CLASS__,'function'=>__FUNCTION__];
+        // add only missing indices, adding an existing index triggers an SQL error
+        $existingIndices=$this->fetchTableIndices($table);
         $updateSql=$result=[];
-        $updateSql[]="ALTER TABLE `".$table."` ADD INDEX STD (`EntryId`(30),`Group`(30),`Folder`(30),`Name`(30)); ";
-        $updateSql[]="ALTER TABLE `".$table."` ADD PRIMARY KEY (`EntryId`(40)); ";
+        if (!isset($existingIndices['STD'])){
+            $updateSql['STD']="ALTER TABLE `".$table."` ADD INDEX STD (`EntryId`(30),`Group`(30),`Folder`(30),`Name`(30)); ";
+        }
+        if (!isset($existingIndices['PRIMARY'])){
+            $updateSql['PRIMARY']="ALTER TABLE `".$table."` ADD PRIMARY KEY (`EntryId`(40)); ";
+        }
+        if (empty($updateSql)){
+            return $result;
+        }
         foreach($updateSql as $sql){
             $result[]=$this->executeStatement($sql,[]);
         }
-        $this->oc['logger']->log('notice','Added index to database table "{table}" and "primary key"',$context);
+        $context['added']=implode(', ',array_keys($updateSql));
+        $this->oc['logger']->log('notice','Added indices "{added}" to database table "{table}"',$context);
         return $result;
     }
 
@@ -317,9 +337,9 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             return FALSE;
         }
         $context=['table'=>$table,'class'=>__CLASS__,'function'=>__FUNCTION__,'dropped'=>''];
-        $indices=$this->getTableIndices($table);
+        $indices=$this->fetchTableIndices($table);
         foreach($indices as $keyName=>$indexArr){
-            $context['dropped']=$keyName.' | ';
+            $context['dropped'].=$keyName.' | ';
             $this->executeStatement("ALTER TABLE `".$table."` DROP INDEX `".$keyName."`; ",[]);
         }
         $context['dropped']=trim($context['dropped'],'| ');
@@ -418,7 +438,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         return $dbObj;
     }
     
-    private function collectDatabaseInfo():array
+    private function collectDatabaseInfo():void
     {
         $GLOBALS['dbInfo']=[];
         $sql='SHOW TABLES;';
@@ -428,7 +448,6 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             $table=current($table);
             $GLOBALS['dbInfo'][$table]=$this->rootEntryTemplate;
         }
-        return $GLOBALS['dbInfo'];
     }
 
     public function isValidTable(string|NULL|bool $table):bool
@@ -472,6 +491,21 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         return $return;
     }
     
+    /**
+    * Returns TRUE if entries of the table must not be changed: the table is invalid, or it is locked and unlock is not set.
+    */
+    private function isTableBlocked(string|NULL|bool $table,bool $unlock,string $action):bool
+    {
+        if ($this->isValidTable($table) === FALSE){
+            return TRUE;
+        }
+        if (!empty(self::TABLE_UNLOCK_REQUIRED[$table]) && !$unlock){
+            $this->oc['logger']->log('notice','Tried to {action} entries of locked table "{Source}" without setting entry[unlock]=TRUE',['action'=>$action,'Source'=>$table]);
+            return TRUE;
+        }
+        return FALSE;
+    }
+
     private function containsStringWildCards(string $string='abcd\_fgh\%jkl'):int|bool
     {
         return preg_match('/[^\\\\][%_]{1}/',$string);
@@ -588,7 +622,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         if (!empty($orderBy) && isset($entryTemplate[$orderBy])){
             $sqlArr['sql'].=' ORDER BY `'.$orderBy.'`';
             if ($isAsc===TRUE){$sqlArr['sql'].=' ASC';} else {$sqlArr['sql'].=' DESC';}
-        } else if ($orderBy=='rand()' || $orderBy=='RAND()'){
+        } else if (is_string($orderBy) && strcasecmp($orderBy,'rand()')===0){
             $sqlArr['sql'].=' ORDER BY rand()';    
         }
         $limit=intval($limit);
@@ -615,6 +649,21 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             $result[$column]=$value;
         }
         return $result;    
+    }
+
+    /**
+    * Converts a database row into an entry: typed column values, enrichment and, if a selector is provided, the selector keys.
+    */
+    private function row2entry(array $row,array $result,string $table,array|NULL $selector=NULL):array
+    {
+        foreach($row as $column=>$value){
+            $result=$this->addColumnValue2result($result,$column,$value,$GLOBALS['dbInfo'][$table]);
+        }
+        $result=$this->oc['SourcePot\Datapool\Tools\FileContent']->enrichEntry($result);
+        if ($selector!==NULL){
+            $result=$this->addSelector2result($selector,$result);
+        }
+        return $result;
     }
 
     private function standardSelectQuery(array $selector,bool $isSystemCall=FALSE,string $rightType='Read',string|bool $orderBy=FALSE,bool $isAsc=TRUE,bool|int|string $limit=FALSE,bool|int|string $offset=FALSE,bool $removeGuideEntries=TRUE,bool $useOR=FALSE):array
@@ -651,10 +700,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         $stmt=$this->executeStatement($sql);
         $entries=[];
         while (($row=$stmt->fetch(\PDO::FETCH_ASSOC))!==FALSE){
-            foreach($row as $columnName=>$value){
-                $row=$this->addColumnValue2result($row,$columnName,$value,$GLOBALS['dbInfo'][$source]);
-            }
-            $row=$this->oc['SourcePot\Datapool\Tools\FileContent']->enrichEntry($row);
+            $row=$this->row2entry($row,$row,$source);
             $entries[$row['EntryId']]=$row;
         }
         return $entries;
@@ -689,11 +735,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             $result=['isFirst'=>TRUE,'rowIndex'=>0,'rowCount'=>$stmt->rowCount(),'Source'=>$selector['Source'],'hash'=>'','unlock'=>$selector['unlock']??FALSE];
             $this->addStatistic('matches',$result['rowCount']);
             while (($row=$stmt->fetch(\PDO::FETCH_ASSOC))!==FALSE){
-                foreach($row as $columnName=>$value){
-                    $result=$this->addColumnValue2result($result,$columnName,$value,$GLOBALS['dbInfo'][$selector['Source']]);
-                }
-                $result=$this->oc['SourcePot\Datapool\Tools\FileContent']->enrichEntry($result);
-                $result=$this->addSelector2result($selector,$result);
+                $result=$this->row2entry($row,$result,$selector['Source'],$selector);
                 yield $result;
                 $result['isFirst']=FALSE;
                 $result['rowIndex']++;
@@ -730,13 +772,11 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         while (($row=$stmt->fetch(\PDO::FETCH_ASSOC))!==FALSE){
             $result['rowIndex']++;
             if (mb_strpos($row['EntryId'],\SourcePot\Datapool\Root::GUIDEINDICATOR)===FALSE){$result['isSkipRow']=FALSE;} else {$result['isSkipRow']=TRUE;}
-            foreach($row as $column=>$value){
+            foreach($row as $value){
                 $result['hash']=crc32($result['hash'].$value);
-                $result=$this->addColumnValue2result($result,$column,$value,$GLOBALS['dbInfo'][$selector['Source']]);
             }
             $result['isLast']=($result['rowIndex']+1)===$result['rowCount'];
-            $result=$this->oc['SourcePot\Datapool\Tools\FileContent']->enrichEntry($result);
-            $result=$this->addSelector2result($selector,$result);
+            $result=$this->row2entry($row,$result,$selector['Source'],$selector);
             yield $result;
             $result['isFirst']=FALSE;
         }
@@ -751,8 +791,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         // get entry
         $user=$this->oc['SourcePot\Datapool\Root']->getCurrentUser();
         if (!empty($selector['EntryId'])){
-            $sqlPlaceholder=':'.'EntryId';
-            $sqlArr=['sql'=>"SELECT * FROM `".$selector['Source']."` WHERE `".'EntryId'."`=".$sqlPlaceholder,'inputs'=>[$sqlPlaceholder=>$selector['EntryId']]];
+            $sqlArr=['sql'=>"SELECT * FROM `".$selector['Source']."` WHERE `EntryId`=:EntryId",'inputs'=>[':EntryId'=>$selector['EntryId']]];
             $sqlArr=$this->addRights2sql($sqlArr,$user,$isSystemCall,$rightType);
             $sqlArr['sql'].=';';
             $stmt=$this->executeStatement($sqlArr['sql'],$sqlArr['inputs']);
@@ -760,11 +799,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             $this->addStatistic('matches',$result['rowCount']);
             $row=$stmt->fetch(\PDO::FETCH_ASSOC);
             if (is_array($row)){
-                foreach($row as $column=>$value){
-                    $result=$this->addColumnValue2result($result,$column,$value,$GLOBALS['dbInfo'][$selector['Source']]);
-                }
-                $result=$this->oc['SourcePot\Datapool\Tools\FileContent']->enrichEntry($result);
-                $result=$this->addSelector2result($selector,$result);
+                $result=$this->row2entry($row,$result,$selector['Source'],$selector);
             } else {
                 if (!$returnMetaOnNoMatch){
                     $result=[];
@@ -796,21 +831,17 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
 
     private function ids2IdListSelector(array $ids):string
     {
-        return 'WHERE `'.'EntryId'.'` IN('.implode(',',$ids).')';
+        return 'WHERE `EntryId` IN('.implode(',',$ids).')';
     }
 
     public function deleteEntries(array $selector,bool $isSystemCall=FALSE):array
     {
-        // check for lock
-        if (!empty(self::TABLE_UNLOCK_REQUIRED[$selector['Source']]) && empty($selector['unlock'])){
-            $this->oc['logger']->log('notice','Tried to delete table entry of locked table "{Source}" without setting entry[unlock]=TRUE',$selector);
-            return $this->addStatistic('deleted',0);
-        } else if ($this->isValidTable($selector['Source']??'') === FALSE){
+        if ($this->isTableBlocked($selector['Source']??'',!empty($selector['unlock']),'delete')){
             return $this->addStatistic('deleted',0);
         }
         // delete entries in groups
         $rowCount=0;
-        $idGroups=$this->selector2idGroups($selector,$isSystemCall,'Write',FALSE,FALSE,FALSE,FALSE,$removeFile=TRUE);
+        $idGroups=$this->selector2idGroups($selector,$isSystemCall,'Write',FALSE,FALSE,FALSE,FALSE,removeFile:TRUE);
         foreach($idGroups as $ids){
             // delete entries by id-list
             $sqlWhereClause=$this->ids2IdListSelector($ids);
@@ -832,10 +863,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
 
     public function insertEntry(array $entry,bool $addDefaults=TRUE):array
     {
-        if ($this->isValidTable($entry['Source']) === FALSE){
-            return [];
-        } else if (!empty(self::TABLE_UNLOCK_REQUIRED[$entry['Source']]) && empty($entry['unlock'])){
-            $this->oc['logger']->log('warning','{class}→{function}() called on locked table "{Source}" without setting entry[unlock]=TRUE',$entry+['class'=>__FUNCTION__,'function'=>__FUNCTION__,]);
+        if ($this->isTableBlocked($entry['Source']??'',!empty($entry['unlock']),'insert')){
             return [];
         }
         // complete entry
@@ -867,26 +895,11 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
 
     public function updateEntries(array $selector,array $entry,bool $isSystemCall=FALSE,string $rightType='Write',string|bool $orderBy=FALSE,bool $isAsc=FALSE,int|string|bool $limit=FALSE,int|string|bool $offset=FALSE,$selectExprArr=[],bool $removeGuideEntries=FALSE,bool $useOR=FALSE):int
     {
-        // only the Admin has the right to change data in the Privileges column
-        if (!empty($entry['Privileges']) && !$this->oc['SourcePot\Datapool\Foundation\Access']->isAdmin() && !$isSystemCall){
-            unset($entry['Privileges']);
-        }
-        if (empty($entry)){
-            return 0;
-        }
-        // check tables with locks and check for valid table
-        if (!empty(self::TABLE_UNLOCK_REQUIRED[$selector['Source']]) && empty($entry['unlock'])){
-            $this->oc['logger']->log('notice','Tried to update table entry of locked table "{Source}" without setting entry[unlock]=TRUE',$selector);
-            return 0;
-        } else if ($this->isValidTable($selector['Source']??'') === FALSE){
-            return 0;
-        }
-        // get entry list
-        $idGroups=$this->selector2idGroups($selector,$isSystemCall,$rightType,$orderBy,$isAsc,$limit,$offset,$removeFile=FALSE);
-        if (empty($idGroups)){
+        if (empty($entry) || $this->isTableBlocked($selector['Source']??'',!empty($entry['unlock']),'update')){
             return 0;
         }
         // prepare update sql string, set values and add sql where clause
+        // column access, e.g. only admins may change the Privileges column, is checked by hasColumnAccessRight()
         $entryTemplate=$this->getEntryTemplate($selector['Source']);
         $inputs=[];
         $valueSql='';
@@ -900,6 +913,14 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                 $value=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json($value);
             }
             $inputs[$sqlPlaceholder]=strval($value);
+        }
+        if (empty($valueSql)){
+            return 0;
+        }
+        // get entry list
+        $idGroups=$this->selector2idGroups($selector,$isSystemCall,$rightType,$orderBy,$isAsc,$limit,$offset,removeFile:FALSE);
+        if (empty($idGroups)){
+            return 0;
         }
         foreach($idGroups as $ids){
             $sqlWhereClause=$this->ids2IdListSelector($ids);
@@ -1125,6 +1146,16 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         return explode('___',$primaryKeyValue);    
     }
 
+    /**
+    * Returns 'moveUpEntryId' or 'moveDownEntryId' if the command moves the entry, '' otherwise.
+    */
+    private function orderedListMoveCmd(array $cmd,string $entryId):string
+    {
+        if (($cmd['moveUpEntryId']??'')===$entryId){return 'moveUpEntryId';}
+        if (($cmd['moveDownEntryId']??'')===$entryId){return 'moveDownEntryId';}
+        return '';
+    }
+
     public function buildOrderedList(array $selector, array $cmd=[]):string
     {
         $olKey=$this->getOrderedListKeyFromEntryId($selector['EntryId']);
@@ -1146,14 +1177,12 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                 $this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($entryFile,$backupFile);
                 unlink($entryFile);
             }
-            $cmdStr=(($cmd['moveUpEntryId']??'')===$entry['EntryId'])?'moveUpEntryId':((($cmd['moveDownEntryId']??'')===$entry['EntryId'])?'moveDownEntryId':'');
-            $backupEntries[$backupIndex*2]=array_merge($entry,['EntryId'=>$backupEntryId,'backupFile'=>$backupFile,'originalEntryId'=>$entry['EntryId'],'olKey'=>$olKey,'cmd'=>$cmdStr]);
+            $backupEntries[$backupIndex*2]=array_merge($entry,['EntryId'=>$backupEntryId,'backupFile'=>$backupFile,'originalEntryId'=>$entry['EntryId'],'olKey'=>$olKey,'cmd'=>$this->orderedListMoveCmd($cmd,$entry['EntryId'])]);
         }
         $this->deleteEntries($entrySelector,TRUE);
         if (empty($backupEntries)){
             $backupEntryId=$this->addOrderedListIndexToEntryId($backupOlKey,1);
-            $cmdStr=(($cmd['moveUpEntryId']??'')===$selector['EntryId'])?'moveUpEntryId':((($cmd['moveDownEntryId']??'')===$selector['EntryId'])?'moveDownEntryId':'');
-            $backupEntries[2]=array_merge($selector,['EntryId'=>$backupEntryId,'backupFile'=>'','originalEntryId'=>$selector['EntryId'],'olKey'=>$olKey,'cmd'=>$cmdStr]);
+            $backupEntries[2]=array_merge($selector,['EntryId'=>$backupEntryId,'backupFile'=>'','originalEntryId'=>$selector['EntryId'],'olKey'=>$olKey,'cmd'=>$this->orderedListMoveCmd($cmd,$selector['EntryId'])]);
         }
         // process cmd ob backed-up list = 'singleEntry' | 'moveUpEntryId' | 'moveDownEntryId'
         // index of backupEntries = {2,4,6,8,10,...}, moveUpEntryId[4] will result in backupEntries = {2,7,6,8,10,...}
