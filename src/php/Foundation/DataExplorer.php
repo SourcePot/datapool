@@ -563,17 +563,36 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     }
 
     /**
-    * Update canvas element properties with $arr values, i.e. style including position.
-    * This method is called via js-request.
-    * @param    array   $canvasElement Array containing vales to be updated
-    * @return   $canvasElement Updated canvas element
+    * Updates the position of a canvas element. Called through js.php when a canvas element is dragged in edit mode.
+    * The request data is untrusted: only the position (top, left) of an EXISTING canvas element, which the current
+    * user may write, is updated. Nothing is ever inserted and no other column or Content key is taken from the request.
+    * @param    array   $request    js.php POST data: Source, EntryId, Content[Style][top|left]
+    * @return   array   EntryId and the updated style, or an empty array if the request was rejected
     */
-    public function setCanvasElementStyle(array $canvasElement):array
+    public function setCanvasElementStyle(array $request):array
     {
-        if (!empty($canvasElement['Source']) && !empty($canvasElement['EntryId']) && !empty($canvasElement['Content']['Style'])){
-            $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($canvasElement);
+        if (($request['Source']??'')!==$this->entryTable || empty($request['EntryId']) || !is_string($request['EntryId'])){
+            return [];
         }
-        return $canvasElement;
+        $style=[];
+        foreach(['top','left'] as $property){
+            if (isset($request['Content']['Style'][$property]) && is_numeric($request['Content']['Style'][$property])){
+                $style[$property]=intval($request['Content']['Style'][$property]);
+            }
+        }
+        if (empty($style)){
+            return [];
+        }
+        // the canvas element must exist and the current user needs Write access
+        $selector=['Source'=>$this->entryTable,'EntryId'=>$request['EntryId']];
+        $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector,FALSE,'Write');
+        if (empty($canvasElement)){
+            $this->oc['logger']->log('warning','{class}&rarr;{function}() rejected: canvas element missing or no write access',['class'=>__CLASS__,'function'=>__FUNCTION__]);
+            return [];
+        }
+        $canvasElement['Content']['Style']=array_merge($canvasElement['Content']['Style']??[],$style);
+        $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($canvasElement);
+        return ['EntryId'=>$canvasElement['EntryId']??'','Style'=>$canvasElement['Content']['Style']??[]];
     }
     
     /**
