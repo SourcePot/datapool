@@ -54,8 +54,9 @@ class Container{
         if (isset($post['function'])){
             if (strcmp($post['function'],'container')===0){
                 $jsAnswer['html']=$this->container('','',[],[],[],$post['container-id'],TRUE);
-            } else if (strcmp($post['function'],'containerMonitor')===0){
-                $jsAnswer['arr']=['isUp2date'=>$this->containerMonitor($post['container-id']),'container-id'=>$post['container-id']];
+            } else if (strcmp($post['function'],'containersMonitor')===0){
+                // check several containers with one request, returns the ids of the containers that need a reload
+                $jsAnswer['arr']=['outdated'=>$this->containersMonitor($post['container-ids']??[])];
             } else {
                 if (isset(self::JS_FUNCTION_WHITELIST[$post['function']])){
                     $class=self::JS_FUNCTION_WHITELIST[$post['function']];
@@ -159,6 +160,23 @@ class Container{
         $wrapperDiv['keep-element-content']=TRUE;
         $html=$this->oc['SourcePot\Datapool\Foundation\Element']->element($wrapperDiv);
         return $html;
+    }
+
+    private const CONTAINERS_MONITOR_MAX=100;
+
+    private function containersMonitor($containerIds):array
+    {
+        $outdated=[];
+        if (!is_array($containerIds)){
+            return $outdated;
+        }
+        foreach(array_slice(array_unique($containerIds),0,self::CONTAINERS_MONITOR_MAX) as $containerId){
+            if (!is_string($containerId) || !isset($_SESSION['container monitor'][$containerId])){continue;}
+            if (!$this->containerMonitor($containerId)){
+                $outdated[]=$containerId;
+            }
+        }
+        return $outdated;
     }
 
     private function containerMonitor(string $containerId,$registerSelector=FALSE):bool
