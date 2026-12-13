@@ -621,9 +621,15 @@ class MediaTools{
         $tmpFileName=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($arr['selector'],TRUE);
         $sourceFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($arr['selector']);
         if (is_file($sourceFile) && !empty($arr['selector']['Params']['File']['Extension'])){
-            $tmpFile=$tmpDir.$tmpFileName.'.'.$arr['selector']['Params']['File']['Extension'];
+            // the tmp dir is served by the web server: never keep an extension it could execute (e.g. ".php")
+            $tmpExtension=$this->oc['SourcePot\Datapool\Foundation\Filespace']->safePublicExtension($arr['selector']['Params']['File']['Extension']);
+            $tmpFile=$tmpDir.$tmpFileName.'.'.$tmpExtension;
             $this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($sourceFile,$tmpFile,self::TMP_FILE_PERMISSIONS);
             $arr['selector']['Params']['TmpFile']=$arr['selector']['Params']['File'];
+            if ($tmpExtension!==strtolower($arr['selector']['Params']['File']['Extension'])){
+                $arr['selector']['Params']['TmpFile']['Extension']=$tmpExtension;
+                $arr['selector']['Params']['TmpFile']['MIME-Type']='application/octet-stream';
+            }
         } else if(isset($arr['selector']['Content']['Html'])){
             $tmpFile=$tmpDir.$tmpFileName.'.html';
             file_put_contents($tmpFile,$arr['selector']['Content']['Html']);

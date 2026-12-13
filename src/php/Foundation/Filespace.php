@@ -350,8 +350,49 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         }
     }
     
+    /**
+    * Extensions the web server might execute or interpret as server-side code.
+    * Files with these extensions must never be written to the public tmp dir.
+    */
+    private const UNSAFE_PUBLIC_EXTENSIONS='/^(php\d*|phtml|pht|phar|phps|pgif|inc|shtml?|stm|cgi|pl|py|pyc|rb|sh|bash|asp|aspx|ascx|ashx|asmx|cer|jsp|jspx|jsf|cfm|cfc|htaccess|htpasswd|ini|user|svgz?)$/';
+
+    /**
+    * Returns an extension that is safe for a file in the publicly served tmp dir.
+    * Anything that is not short and alphanumeric, or that the web server might execute,
+    * is replaced by $fallback. SVG is replaced as well, because it can contain scripts.
+    */
+    public function safePublicExtension(string $extension,string $fallback='bin'):string
+    {
+        $extension=strtolower(trim($extension));
+        if (!preg_match('/^[a-z0-9]{1,10}$/',$extension) || preg_match(self::UNSAFE_PUBLIC_EXTENSIONS,$extension)){
+            return $fallback;
+        }
+        return $extension;
+    }
+
+    /**
+    * Writes .htaccess into the public tmp dir that stops Apache from executing scripts there.
+    * Only effective if the server allows overrides (AllowOverride) for that directory.
+    */
+    public function protectPublicTmpDir():void
+    {
+        $htaccess=$GLOBALS['dirs']['tmp'].'.htaccess';
+        if (is_file($htaccess)){return;}
+        $content='# Created by Datapool: never execute files in the public tmp dir'.PHP_EOL;
+        $content.='Options -Indexes -ExecCGI'.PHP_EOL;
+        $content.='<IfModule mod_php.c>'.PHP_EOL.'    php_flag engine off'.PHP_EOL.'</IfModule>'.PHP_EOL;
+        $content.='<IfModule mod_php7.c>'.PHP_EOL.'    php_flag engine off'.PHP_EOL.'</IfModule>'.PHP_EOL;
+        $content.='RemoveHandler .php .php3 .php4 .php5 .php7 .php8 .phtml .pht .phar .cgi .pl .py .sh .shtml'.PHP_EOL;
+        $content.='RemoveType .php .php3 .php4 .php5 .php7 .php8 .phtml .pht .phar'.PHP_EOL;
+        $content.='<FilesMatch "(?i)\.(php\d*|phtml|pht|phar|phps|cgi|pl|py|sh|shtml?|asp|aspx|jsp)$">'.PHP_EOL;
+        $content.='    SetHandler none'.PHP_EOL.'    Require all denied'.PHP_EOL.'</FilesMatch>'.PHP_EOL;
+        file_put_contents($htaccess,$content);
+        chmod($htaccess,0644);
+    }
+
     public function getTmpDir():string
     {
+        $this->protectPublicTmpDir();
         if (!isset($_SESSION[__CLASS__]['tmpDir'])){
             $isPublic=str_contains($this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId(),'ANONYM_');
             $sessionIdHash=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash(session_id(),TRUE);

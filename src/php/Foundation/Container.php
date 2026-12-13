@@ -24,6 +24,9 @@ class Container{
         'updateUserLocationHook'=>'SourcePot\Datapool\Tools\GeoTools',
     ];
     
+    // Privileges required to add a comment to an entry; Read access to the entry is required too, Write access is not
+    private const COMMENT_PRIVILEGES='ALL_MEMBER_R';
+
     private const MD_TEMPLATE="[//]: # (This a Markdown document)\n\n[//]: # (Use <img src=\"./assets/email.png\" style=\"float:none;\"> for the admin-email-address as image.)\n\n#Empty document...";
 
     private $oc=[];
@@ -613,6 +616,20 @@ class Container{
         return $selector;        
     }
 
+    /**
+    * Comments can be added by users with COMMENT_PRIVILEGES and Read access to the entry. Write access is not required.
+    */
+    private function commentPermitted(array $entry):bool
+    {
+        if (empty($entry['Source']) || empty($entry['EntryId'])){
+            return FALSE;
+        }
+        if (!$this->oc['SourcePot\Datapool\Foundation\Access']->hasRights([],self::COMMENT_PRIVILEGES)){
+            return FALSE;
+        }
+        return !empty($this->oc['SourcePot\Datapool\Foundation\Access']->access($entry,'Read'));
+    }
+
     public function comments(array $arr):array
     {
         $arr['html']=(isset($arr['html']))?$arr['html']:'';
@@ -626,12 +643,25 @@ class Container{
             if (empty($formData['val']['comment'])){
                 $this->oc['logger']->log('warning','Adding comment failed: comment was empty',$formData['val']);         
             } else {
-                $arr['selector']['Source']=key($formData['cmd']['Add comment']);
-                $arr['selector']['EntryId']=key($formData['cmd']['Add comment'][$arr['selector']['Source']]);
-                $arr['selector']['timeStamp']=current($formData['cmd']['Add comment'][$arr['selector']['Source']]);
-                $arr['selector']['Content']['Comments'][$arr['selector']['timeStamp']]=['Comment'=>$formData['val']['comment'],'Author'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId()];
-                $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($arr['selector']);
-                $formData['val']['comment']='';
+                $source=key($formData['cmd']['Add comment']);
+                $entryId=key($formData['cmd']['Add comment'][$source]);
+                // Re-read the entry with the current user's Read rights. Only the new comment is added to the
+                // fresh entry, so the rest of the entry is never overwritten by a stale or read-only copy.
+                $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById(['Source'=>$source,'EntryId'=>$entryId],FALSE,'Read');
+                if ($this->commentPermitted($entry)){
+                    // The comment's key is its creation time. Two comments within the same second get consecutive keys instead of overwriting each other.
+                    $timeStamp=time();
+                    while (isset($entry['Content']['Comments'][$timeStamp])){
+                        $timeStamp++;
+                    }
+                    $entry['Content']['Comments'][$timeStamp]=['Comment'=>$formData['val']['comment'],'Author'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId()];
+                    // System call: Read access plus COMMENT_PRIVILEGES are sufficient to add a comment, Write access is not required
+                    $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,TRUE);
+                    $arr['selector']['Content']['Comments']=$entry['Content']['Comments']??[];
+                    $formData['val']['comment']='';
+                } else {
+                    $this->oc['logger']->log('warning','Adding comment failed: no read access or insufficient privileges',['Source'=>$source,'EntryId'=>$entryId]);
+                }
             }
         }
         // show comments
@@ -652,12 +682,12 @@ class Container{
         // new comment
         $textId=$targetId.'-text';
         $newComment='';
-        if (isset($arr['selector']['Write'])){
-            if ($this->oc['SourcePot\Datapool\Foundation\Access']->access($arr['selector'],'Write')){
+        if (isset($arr['selector']['Read'])){
+            if ($this->commentPermitted($arr['selector'])){
                 $newComment.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'h3','element-content'=>'New comment','style'=>['float'=>'left','clear'=>'both','margin'=>'0 5px']]);
                 $newComment.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'textarea','element-content'=>$formData['val']['comment']??'','placeholder'=>'e.g. My new comment','key'=>['comment'],'id'=>$textId,'style'=>['float'=>'left','clear'=>'both','width'=>'95%','font-size'=>'1.2rem'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$targetId,'excontainer'=>TRUE]);
                 $newComment.=$this->oc['SourcePot\Datapool\Foundation\Container']->container('Emojis for '.$textId,'generic',$arr['selector'],['method'=>'emojis','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder','target'=>$textId]);
-                $newComment.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','element-content'=>'Add','key'=>['Add comment',$arr['selector']['Source'],$arr['selector']['EntryId']],'value'=>time(),'style'=>['float'=>'left','clear'=>'both','margin'=>'5px'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$targetId,]);
+                $newComment.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','element-content'=>'Add','key'=>['Add comment',$arr['selector']['Source'],$arr['selector']['EntryId']],'style'=>['float'=>'left','clear'=>'both','margin'=>'5px'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$targetId,]);
                 $appArr=['html'=>$newComment,'icon'=>'&#9871;','title'=>'Add comment','style'=>['clear'=>'both'],'open'=>!empty($formData['val']['comment'])];
                 $newComment=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app($appArr);
             }
