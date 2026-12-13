@@ -194,7 +194,14 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
                 $err='You ({email}) are registered already, try to login.';
             } else {
                 $user['LoginId']=$this->oc['SourcePot\Datapool\Foundation\Access']->loginId($arr['Passphrase']);
+                // start the new user with a fresh session, the same as a regular login does (also prevents session fixation)
+                $this->resetSession();
                 $user=$this->oc['SourcePot\Datapool\Foundation\User']->newlyRegisteredUserLogin($user);
+                if (empty($user)){
+                    $err='Registration of {email} failed, please try again.';
+                } else {
+                    $this->oc['SourcePot\Datapool\Cookies\Cookies']->setSettingsCookie('UserId',$user['EntryId']);
+                }
             }
         }
         if (empty($err)){

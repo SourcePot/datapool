@@ -330,8 +330,13 @@ class User implements \SourcePot\Datapool\Interfaces\HomeApp{
         $user['Owner']=$user['EntryId'];
         $user['Privileges']='REGISTERED_R';
         $user=$this->oc['SourcePot\Datapool\Foundation\Database']->insertEntry($user);
-        $this->loginUser($user);
-        return $user;
+        // log in with the user as stored in the database, the same as a regular login does
+        $storedUser=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById(['Source'=>$user['Source']??$this->entryTable,'EntryId'=>$user['EntryId']??''],TRUE);
+        if (empty($storedUser)){
+            return [];
+        }
+        $this->loginUser($storedUser);
+        return $storedUser;
     }
     
     public function loginUser(array $user):void
