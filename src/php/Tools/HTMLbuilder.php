@@ -102,7 +102,7 @@ class HTMLbuilder{
         $html='';
         for($index=1;$index<4;$index++){
             if (!isset($trace[$index])){break;}
-            $html.='<li>'.$trace[$index]['class'].'::'.$trace[$index]['function'].'() '.$trace[$index-1]['line'].'</li>';
+            $html.='<li>'.($trace[$index]['class']??'').'::'.$trace[$index]['function'].'() '.($trace[$index-1]['line']??'').'</li>';
         }
         $html=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'ol','element-content'=>$html,'keep-element-content'=>TRUE]);
         $html=$mgHtml.$html;
@@ -137,8 +137,8 @@ class HTMLbuilder{
     {
         $html='';
         $styles=['trStyle'=>[]];
-        $isValidTable=!empty(current($arr['matrix']??[])) && (is_array(current($arr['matrix']??[]))?(is_array(current($arr['matrix']??[]))?TRUE:FALSE):FALSE);
-        if ($isValidTable){
+        $firstRow=current($arr['matrix']??[]);
+        if (!empty($firstRow) && is_array($firstRow)){
             $indexArr=['x'=>0,'y'=>0];
             $tableArr=['tag'=>'table','keep-element-content'=>TRUE,'element-content'=>''];
             if (isset($arr['id'])){$tableArr['id']=$arr['id'];}
@@ -156,14 +156,17 @@ class HTMLbuilder{
             foreach($arr['matrix'] as $rowLabel=>$rowArr){
                 $indexArr['x']=0;
                 $indexArr['y']++;
-                $rowArr['trStyle']=(isset($rowArr['trStyle']))?$rowArr['trStyle']:$styles['trStyle'];
+                // check for empty rows before the row style is added, otherwise no row is ever empty
                 if (!empty($arr['skipEmptyRows']) && empty($rowArr)){continue;}
+                $rowArr['trStyle']=$rowArr['trStyle']??$styles['trStyle'];
                 if (empty($arr['hideKeys'])){$rowArr=[' Key '=>$rowLabel]+$rowArr;}
                 $trArr=['tag'=>'tr','keep-element-content'=>TRUE,'element-content'=>'','style'=>$rowArr['trStyle']];
                 $trHeaderArr=['tag'=>'tr','keep-element-content'=>TRUE,'element-content'=>''];
                 foreach($rowArr as $colLabel=>$cell){
                     if (is_object($cell)){$cell='{object}';}
-                    if (isset($styles[$colLabel])){continue;}
+                    if (isset($styles[$colLabel])){
+                        continue;
+                    }
                     if (empty($arr['thKeepCase'])){
                         $colLabel=ucfirst(strval($colLabel));
                     } else {
@@ -216,7 +219,9 @@ class HTMLbuilder{
             throw new \ErrorException('Function '.__FUNCTION__.': Missing key-key in argument arr',0,E_ERROR,__FILE__,__LINE__);
         }
         if (is_array($arr['key'])){
-            $key=implode(\SourcePot\Datapool\Root::ONEDIMSEPARATOR,$arr['key']);} else {$key=$arr['key'];
+            $key=implode(\SourcePot\Datapool\Root::ONEDIMSEPARATOR,$arr['key']);
+        } else {
+            $key=$arr['key'];
         }
         $inputId=$this->arr2id($arr).'input';
         $triggerId=$this->arr2id($arr).'btn';    
@@ -257,16 +262,19 @@ class HTMLbuilder{
             // create options
             $toReplace['{{options}}']='';
             $optionCount=0;
+            // options only need these attributes, not the complete select definition
+            $optionTemplate=['tag'=>'option','dontTranslateValue'=>TRUE];
+            foreach(['class','keep-element-content'] as $optionKey){
+                if (isset($arr[$optionKey])){$optionTemplate[$optionKey]=$arr[$optionKey];}
+            }
             foreach($arr['options'] as $name=>$label){
-                $optionArr=$arr;
-                $optionArr['tag']='option';
+                $optionArr=$optionTemplate;
                 if (strval($name)===strval($selected)){
                     $optionArr['selected']=TRUE;
                 }
                 if (strval($name)==='useValue'){$optionArr['title']='Use value provided';}
                 $optionArr['value']=$name;
                 $optionArr['element-content']=$label;
-                $optionArr['dontTranslateValue']=TRUE;
                 $toReplace['{{options}}'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element($optionArr);
                 $optionCount++;
                 if ($optionCount>=self::MAX_SELECT_OPTION_COUNT){
@@ -299,7 +307,9 @@ class HTMLbuilder{
     
     public function tableSelect(array $arr):string
     {
-        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->getDbInfo() as $table=>$tableDef){$arr['options'][$table]=ucfirst($table);}
+        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->getDbInfo() as $table=>$tableDef){
+            $arr['options'][$table]=ucfirst($table);
+        }
         return $this->select($arr);
     }
     
@@ -312,19 +322,19 @@ class HTMLbuilder{
         $stdKeys=$keys=$this->oc['SourcePot\Datapool\Foundation\Database']->getEntryTemplate($arr['Source']);
         $selector=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2selector($arr,['Source'=>FALSE,'Group'=>FALSE,'Folder'=>FALSE,'Name'=>FALSE,'EntryId'=>FALSE,'Type'=>FALSE,'Read'=>FALSE,'Write'=>FALSE,'app'=>'']);
         $requestId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($selector,TRUE).(empty($arr['standardColumsOnly'])?'ALL':'STANDARD');
-        if (isset($this->keyCache[__CLASS__][__FUNCTION__][$requestId])){
+        if (isset($this->keyCache[$requestId])){
             // get options from cache
-            $keys=$this->keyCache[__CLASS__][__FUNCTION__][$requestId];
+            $keys=$this->keyCache[$requestId];
         } else {
-            // get available keys
-            $rowCount=$this->oc['SourcePot\Datapool\Foundation\Database']->getRowCount($selector,TRUE,'Read',$orderBy=FALSE,$isAsc=TRUE,$limit=FALSE,$offset=FALSE,$removeGuideEntries=TRUE,$isDebugging=FALSE);
+            // get available keys from two random sample entries
+            $rowCount=$this->oc['SourcePot\Datapool\Foundation\Database']->getRowCount($selector,TRUE,'Read',FALSE,TRUE,FALSE,FALSE,TRUE);
             for($i=0;$i<2;$i++){
                 $offset=($rowCount>1)?random_int(0,$rowCount-1):0;
                 foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,TRUE,'Read',FALSE,TRUE,1,$offset) as $tmpEntry){
                     $keys+=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($tmpEntry);
                 }                
             }
-            $this->keyCache[__CLASS__][__FUNCTION__][$requestId]=$keys;
+            $this->keyCache[$requestId]=$keys;
         }
         $arr['keep-element-content']=TRUE;
         $arr['options']=(empty($arr['addSourceValueColumn']))?[]:['useValue'=>'&#9998;'];
@@ -347,7 +357,9 @@ class HTMLbuilder{
         ksort($arr['options']);
         $html=$this->select($arr);
         if (!empty($sampleValue)){
-            if (strlen($sampleValue)>40){$sampleValue=substr($sampleValue,0,37).'...';}
+            if (strlen($sampleValue)>40){
+                $sampleValue=substr($sampleValue,0,37).'...';
+            }
             $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','class'=>'sample','element-content'=>$sampleValue]);
         }
         return $html;
@@ -360,8 +372,11 @@ class HTMLbuilder{
         }
         $canvasElements=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->getCanvasElements($arr['canvasCallingClass']);
         foreach($canvasElements as $key=>$canvasEntry){
-            if (empty($canvasEntry['Content']['Selector']['Source'])){continue;}
-            $arr['options'][$canvasEntry['EntryId']]=($canvasEntry['Content']['Style']['Text']==='&empty;')?'__BLACKHOLE__':$canvasEntry['Content']['Style']['Text'];
+            if (empty($canvasEntry['Content']['Selector']['Source'])){
+                continue;
+            }
+            // $key is the label, made unique by getCanvasElements() if several canvas elements share a label
+            $arr['options'][$canvasEntry['EntryId']]=($canvasEntry['Content']['Style']['Text']==='&empty;')?'__BLACKHOLE__':$key;
         }
         return $this->select($arr);
     }
@@ -385,7 +400,6 @@ class HTMLbuilder{
             $arr['callingClass']=__CLASS__;
             $arr['callingFunction']=__FUNCTION__;
             // compile button
-            $arr['element-content']=$arr['element-content']??ucfirst($arr['cmd']);
             $arr['key']=[$arr['cmd']];
             $arr['selector']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2selector($arr['selector'],$defaultValues);
             $arr['source']=$arr['selector']['Source'];
@@ -395,7 +409,10 @@ class HTMLbuilder{
             // check for button failure
             $btnFailed=FALSE;
             if (isset(self::BUTTONS[$arr['cmd']])){
+                // the button definition wins, except for a title provided by the caller
+                $callerTitle=$arr['title']??NULL;
                 $arr=array_replace_recursive($defaultValues,$arr,self::BUTTONS[$arr['cmd']]);
+                if ($callerTitle!==NULL){$arr['title']=$callerTitle;}
                 if (!empty($arr['requiredRight'])){
                     $hasAccess=$this->oc['SourcePot\Datapool\Foundation\Access']->access($arr['selector'],$arr['requiredRight']);
                     if (empty($hasAccess)){$btnFailed='Access denied';}
@@ -438,8 +455,10 @@ class HTMLbuilder{
                 $this->oc['SourcePot\Datapool\Foundation\Filespace']->entry2fileDownload($selector);
             } else if (isset($formData['cmd']['upload'])){
                 $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector);
-                $filesArr=current($formData['files']['upload']);
-                $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileUpload2entry($filesArr,$entry);
+                $filesArr=current($formData['files']['upload']??[]);
+                if ($entry && $filesArr){
+                    $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileUpload2entry($filesArr,$entry);
+                }
             } else if (isset($formData['cmd']['delete']) || isset($formData['cmd']['delete all'])){
                 $minSelector=$this->oc['SourcePot\Datapool\Tools\MiscTools']->minimalSelector($selector);
                 $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($minSelector);
@@ -459,11 +478,12 @@ class HTMLbuilder{
                 $fileName=date('Y-m-d H_i_s').' '.$pageTitle.' '.$selector['Source'].' dump.zip';
                 $this->oc['SourcePot\Datapool\Foundation\Filespace']->downloadExportedEntries([$selector],$fileName,FALSE,10000000000);
             } else if (isset($formData['cmd']['archive'])){
-                $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector);
-                $entry['Expires']=\SourcePot\Datapool\Root::NULL_DATE;
-                $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry);
-            } else if (isset($formData['cmd']['approve']) || isset($formData['cmd']['decline'])){
-                $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector);
+                // entryById() returns an empty array if the entry is gone or not readable, nothing must be written then
+                if ($entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector)){
+                    $entry['Expires']=\SourcePot\Datapool\Root::NULL_DATE;
+                    $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry);
+                }
+            } else if ((isset($formData['cmd']['approve']) || isset($formData['cmd']['decline'])) && $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector)){
                 $cmd=key($formData['cmd']);
                 $userKey=$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId().'_action';
                 $entry['Params']['User'][$userKey]=['action'=>$cmd,'timestamp'=>time(),'Source'=>$selector['Source']];
@@ -537,17 +557,17 @@ class HTMLbuilder{
         $elementFile['key']=$element['key'];
         $elementFile=$this->oc['SourcePot\Datapool\Foundation\Element']->addNameIdAttr($elementFile);
         $elementFile['trigger-id']=$elementBtn['id'];
-        // progross bar
-        $elemntProgress=['tag'=>'progress','element-content'=>'Progress','value'=>1,'min'=>0,'max'=>100,'class'=>$element['class']];
-        $elemntProgress['name']=$elemntProgress['id']=$elementFile['trigger-id'].'_progress';
+        // progress bar
+        $elementProgress=['tag'=>'progress','element-content'=>'Progress','value'=>1,'min'=>0,'max'=>100,'class'=>$element['class']];
+        $elementProgress['name']=$elementProgress['id']=$elementFile['trigger-id'].'_progress';
         // info field
-        $elemntInfo=['tag'=>'p','element-content'=>'','class'=>$element['class']];
-        $elemntInfo['name']=$elemntInfo['id']=$elementFile['trigger-id'].'_info';
+        $elementInfo=['tag'=>'p','element-content'=>'','class'=>$element['class']];
+        $elementInfo['name']=$elementInfo['id']=$elementFile['trigger-id'].'_info';
         // compile html
         $html=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elementFile);
         $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elementBtn);
-        $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elemntProgress);
-        $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elemntInfo);
+        $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elementProgress);
+        $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elementInfo);
         $html=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>$html,'keep-element-content'=>TRUE,'class'=>$element['class'],'style'=>$divStyle??[]]);
         return $html;
     }
@@ -593,6 +613,10 @@ class HTMLbuilder{
         $arr['formData']=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,$callingFunction);
         if (!empty($arr['formData']['val'])){
             $_SESSION[__CLASS__]['settings'][$callingFunction]=$arr['formData']['val'];
+        }
+        // fall back to the first category if the stored one is missing or unknown
+        if (!isset($options[$_SESSION[__CLASS__]['settings'][$callingFunction]['Category']??''])){
+            $_SESSION[__CLASS__]['settings'][$callingFunction]['Category']=key($options);
         }
         $currentKeys=explode('||',$_SESSION[__CLASS__]['settings'][$callingFunction]['Category']);
         $categorySelectArr=['options'=>$options,'key'=>['Category'],'selected'=>$_SESSION[__CLASS__]['settings'][$callingFunction]['Category'],'callingClass'=>__CLASS__,'callingFunction'=>$callingFunction];
@@ -674,9 +698,10 @@ class HTMLbuilder{
         if (!isset($arr['selector'])){
             return 'Selector missing!';
         }
-        $arr['key']=$arr['key']?:'Read';
+        $arr['key']=($arr['key']??'')?:'Read';
         $html='';
-        if (empty($arr['selector']['Source']) || empty($arr['selector']['EntryId']) || empty($arr['selector'][$arr['key']])){
+        // a rights value of 0 is valid and must stay editable
+        if (empty($arr['selector']['Source']) || empty($arr['selector']['EntryId']) || !isset($arr['selector'][$arr['key']])){
             $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','element-content'=>'Required keys missing.']);
         } else {
             $editorHtml=$this->integerEditor($arr);
@@ -718,10 +743,18 @@ class HTMLbuilder{
         $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','key'=>[$key,'save'],'element-content'=>'Save','style'=>['margin'=>'0','width'=>'100%'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction']]);
         $html.='</fieldset>';
         if ($saveRequest){
-            $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($arr['selector'],TRUE);
+            // System call, so users can save their own setting even without Write access to their user entry.
+            // Therefore only the user the entry belongs to or a user with Write access may save.
+            $isOwnUserEntry=($arr['selector']['Source']??'')===$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable() && ($arr['selector']['EntryId']??'')===$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId();
+            if ($isOwnUserEntry || $this->oc['SourcePot\Datapool\Foundation\Access']->access($arr['selector'],'Write')){
+                $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($arr['selector'],TRUE);
+            } else {
+                $this->oc['logger']->log('warning','{class}&rarr;{function}(): save rejected, no write access',['class'=>__CLASS__,'function'=>__FUNCTION__]);
+            }
         }
         return $html;
     }
+
     public function entryControls(array $arr):string
     {
         $tableStyle=['clear'=>'none','margin'=>'0','min-width'=>'200px'];
@@ -732,7 +765,7 @@ class HTMLbuilder{
         // check if a canvas element is selected and it's processor
         $selectedCanvasElement=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey('SourcePot\Datapool\Foundation\DataExplorer','selectedCanvasElement');
         $hasCheckEntriesProcessor=(($selectedCanvasElement['Content']['Widgets']['Processor']??'')==='SourcePot\\checkentries\\checkentries');
-        // create tmeplate
+        // create template
         $template=[
             'callingClass'=>__CLASS__,
             'callingFunction'=>__FUNCTION__,
@@ -768,7 +801,7 @@ class HTMLbuilder{
         $userKey=$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId().'_action';
         if (isset($entry['Params']['User'][$userKey])){
             $userAction=$entry['Params']['User'][$userKey]['action'];
-            $tableTitle='Your decission for the entry: '.$userAction;
+            $tableTitle='Your decision for the entry: '.$userAction;
         }
         if ($userAction==='approve'){
             $tableStyle=array_merge($tableStyle,self::APPROVE_STYLE);
@@ -781,7 +814,7 @@ class HTMLbuilder{
                 continue;
             }
             $cmd=strtolower(str_replace('hide','',$key));
-            if ($cmd==='archive' && ($arr['selector']['Expires']??\SourcePot\Datapool\Root::NULL_DATE)!==\SourcePot\Datapool\Root::NULL_DATE){
+            if ($cmd==='archive' && ($entry['Expires']??\SourcePot\Datapool\Root::NULL_DATE)!==\SourcePot\Datapool\Root::NULL_DATE){
                 $value=FALSE;
             }
             if ($value===FALSE && $userAction!==$cmd){
@@ -806,7 +839,7 @@ class HTMLbuilder{
     {
         $arr['returnRow']=!empty($arr['returnRow']);
         if (!isset($arr['contentStructure']) || empty($arr['callingClass']) || empty($arr['callingFunction']) || empty($arr['selector']['Source']) || empty($arr['selector']['EntryId'])){
-            $this->oc['logger']->log('error','Method {class} &rarr; {fcuntion}}()" called with one of the following being empty: contentStructure, callingClass="{callingClass}", callingFunction="{callingFunction}", arr[selector][Source]="{Source}" and/or arr[selector][EntryId]="{EntryId}"',['class'=>__CLASS__,'function'=>__FUNCTION__,'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'Source'=>$arr['selector']['Source'],'EntryId'=>$arr['selector']['EntryId'],]);
+            $this->oc['logger']->log('error','Method "{class} &rarr; {function}()" called with one of the following being empty: contentStructure, callingClass="{callingClass}", callingFunction="{callingFunction}", arr[selector][Source]="{Source}" and/or arr[selector][EntryId]="{EntryId}"',['class'=>__CLASS__,'function'=>__FUNCTION__,'callingClass'=>$arr['callingClass']??'','callingFunction'=>$arr['callingFunction']??'','Source'=>$arr['selector']['Source']??'','EntryId'=>$arr['selector']['EntryId']??'']);
             return ['error'=>'Empty argument detected, check log'];
         }
         // initialization
@@ -823,10 +856,11 @@ class HTMLbuilder{
             $selector=['Source'=>$arr['selector']['Source']];
             $selector['EntryId']=key(current($formData['cmd']));
             if (isset($formData['cmd']['save'])){
-                $entry=array_merge($arr['selector'],$selector,$formData['val'][$selector['EntryId']]);
+                $entry=array_merge($arr['selector'],$selector,$formData['val'][$selector['EntryId']]??[]);
                 $files=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($formData['files'][$selector['EntryId']]??[]);
                 $files=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatArrLeaves($files);
-                if (($files['error']?:1)===0 && ($files['size']?:0)>0){
+                // upload error 0 means success; "?:" would turn the 0 into 1, so no file was ever accepted
+                if (intval($files['error']??UPLOAD_ERR_NO_FILE)===UPLOAD_ERR_OK && intval($files['size']??0)>0){
                     $entry=$this->oc['SourcePot\Datapool\Foundation\Filespace']->fileUpload2entry($files,$entry);
                 } else {
                     $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,$isSystemCall);
@@ -866,9 +900,6 @@ class HTMLbuilder{
                     if (isset($entry['Content'][$contentKey])){
                         if (isset($elementArr['element-content'])){
                             $elementArr['element-content']=$entry['Content'][$contentKey];
-                            if (!empty($elementArr['value'])){
-                                $elementArr['value']=$elementArr['value'];
-                            }
                         } else {
                             $elementArr['value']=$entry['Content'][$contentKey];
                         }
@@ -911,21 +942,15 @@ class HTMLbuilder{
                 $btnArr['key'][]=$entry['EntryId'];
                 $addBtn=$btnArr;
             }
-            if (empty($arr['returnRow'])){
-                $btnArr=array_merge($arr,self::BUTTONS['moveDown'],['excontainer'=>FALSE,'tdStyle'=>['padding'=>'0 0 0 5px']]);
-                $btnArr['key'][]=$entry['EntryId'];
-                if (strcmp($entry['EntryId'],$movedEntryId)===0){
-                    $btnArr['class']='blue';
+            if (!$arr['returnRow']){
+                foreach(['   '=>['moveDown',['padding'=>'0 0 0 5px']],'    '=>['moveUp',['padding'=>0]]] as $column=>[$cmd,$tdStyle]){
+                    $btnArr=array_merge($arr,self::BUTTONS[$cmd],['excontainer'=>FALSE,'tdStyle'=>$tdStyle]);
+                    $btnArr['key'][]=$entry['EntryId'];
+                    if (strcmp($entry['EntryId'],$movedEntryId)===0){
+                        $btnArr['class']='blue';
+                    }
+                    $matrix[$rowIndex][$column]=$btnArr;
                 }
-                $matrix[$rowIndex]['   ']=$btnArr;    
-            }
-            if (empty($arr['returnRow'])){
-                $btnArr=array_merge($arr,self::BUTTONS['moveUp'],['excontainer'=>FALSE,'tdStyle'=>['padding'=>0]]);
-                $btnArr['key'][]=$entry['EntryId'];
-                if (strcmp($entry['EntryId'],$movedEntryId)===0){
-                    $btnArr['class']='blue';
-                }
-                $matrix[$rowIndex]['    ']=$btnArr;    
             }
             if ($entry['rowCount']<2){
                 $matrix[$rowIndex]['   ']=$matrix[$rowIndex]['    ']='';
@@ -947,15 +972,15 @@ class HTMLbuilder{
 
     public function selector2string(array $selector=[]):string
     {
-        $template=['Source'=>'','Group'=>'','Folder'=>'','Name'=>''];
+        $template=['Source','Group','Folder','Name'];
         if (empty($selector['Name']) && !empty($selector['EntryId'])){
             $selector=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector);
         }
         $result=[];
-        foreach($template as $key=>$default){
+        foreach($template as $key){
             if (!isset($selector[$key])){break;}
             if ($selector[$key]===FALSE){break;}
-            $result[$key]=(isset($selector[$key]))?strval($selector[$key]):$default;
+            $result[$key]=strval($selector[$key]);
         }
         return implode(' &rarr; ',$result);
     }
@@ -964,7 +989,7 @@ class HTMLbuilder{
     {
         $arr['tag']='p';
         $arr['class']='td-content-wrapper';
-        $arr['keep-element-content']=FALSE; // if FLASE -> htmlspecialchars($arr['element-content'], ENT_QUOTES, 'UTF-8')
+        $arr['keep-element-content']=FALSE; // if FALSE -> htmlspecialchars($arr['element-content'], ENT_QUOTES, 'UTF-8')
         if (is_bool($html)){
             $arr['value']=$html;
             return $this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2html($arr);
@@ -985,10 +1010,11 @@ class HTMLbuilder{
             return '';
         }
         if (empty($arr['excontainer'])){
+            // called through js.php, the request may lack any of these keys
             $settingsTemplate=['method'=>'presentEntry','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder'];
-            $arr['settings']=array_merge($arr['settings'],$settingsTemplate);
-            $wrapperSetting=['class'=>$arr['class']?:'','style'=>$arr['style']??[]];
-            return $this->oc['SourcePot\Datapool\Foundation\Container']->container('Present entry '.$arr['settings']['presentEntry'].' '.$arr['selector']['EntryId'],'generic',$arr['selector'],$arr['settings'],$wrapperSetting);
+            $arr['settings']=array_merge(is_array($arr['settings']??NULL)?$arr['settings']:[],$settingsTemplate);
+            $wrapperSetting=['class'=>($arr['class']??'')?:'','style'=>$arr['style']??[]];
+            return $this->oc['SourcePot\Datapool\Foundation\Container']->container('Present entry '.($arr['settings']['presentEntry']??'').' '.($arr['selector']['EntryId']??''),'generic',$arr['selector'],$arr['settings'],$wrapperSetting);
         } else {
             $arr['selector']=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($arr['selector']);
             $arr=$this->oc['SourcePot\Datapool\Tools\MediaTools']->getPreview($arr);
@@ -1013,11 +1039,11 @@ class HTMLbuilder{
                 continue;
             }
             $presentArr['style']=$presentArr['settings']['style']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->style2arr($setting['Content']['Style']??'');
-            $presentArr['class']=$setting['Content']['Style class']?:FALSE;
+            $presentArr['class']=($setting['Content']['Style class']??'')?:FALSE;
             $cntrArr=explode('|',$setting['Content']['Entry key']);
             if (count($cntrArr)===1){
                 // Simple value or array presentation
-                $showKey=boolval(intval($setting['Content']['Show key']));
+                $showKey=boolval(intval($setting['Content']['Show key']??0));
                 $key=$setting['Content']['Entry key'];
                 $presentationValue=$presentArr['selector'][$key]??'';
                 if (is_array($presentationValue)){
@@ -1048,7 +1074,7 @@ class HTMLbuilder{
                     }
                 } else {
                     // present as div
-                    $presentationValue=strip_tags((string)$presentationValue);  // prevent XSS atacks
+                    $presentationValue=strip_tags((string)$presentationValue);  // prevent XSS attacks
                     if ($key==='Date'){
                         try {
                             $userTimezone=\SourcePot\Datapool\Root::getUserTimezone();
@@ -1102,7 +1128,7 @@ class HTMLbuilder{
         }
         $selector=['Source'=>$this->oc['SourcePot\Datapool\AdminApps\Settings']->getEntryTable(),'Group'=>'Presentation'];
         $selector['Folder']=$presentArr['callingClass'].'::'.$presentArr['callingFunction'];
-        $guideEntry=$this->oc['SourcePot\Datapool\Foundation\Explorer']->getGuideEntry($selector);
+        $this->oc['SourcePot\Datapool\Foundation\Explorer']->getGuideEntry($selector);
         $selector['Name']='Setting';
         return $selector;
     }
@@ -1125,7 +1151,9 @@ class HTMLbuilder{
         $entryKeyOptions=self::APP_OPTIONS;
         if (isset($this->oc[$callingClassFunction[0]])){
             $entryTemplate=$this->oc[$callingClassFunction[0]]->getEntryTemplate();
-            foreach($entryTemplate as $column=>$columnInfo){$entryKeyOptions[$column]=$column;}
+            foreach($entryTemplate as $column=>$columnInfo){
+                $entryKeyOptions[$column]=$column;
+            }
         }
         $styleClassOptions=$this->getStyleClassOptions($arr);
         $contentStructure=[

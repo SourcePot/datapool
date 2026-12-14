@@ -438,7 +438,7 @@ final class Root{
     {
         $replacements=['{{nonce}}'=>$this->getNonce(FALSE)];
         foreach(['img-src','frame-src','style-src-elem','script-src'] as $needle){
-            $replacements['{{'.$needle.'}}']=implode(' ',(\SourcePot\Datapool\Foundation\Backbone::EXTERNAL_SOURCES[$needle]??[]));
+            $replacements['{{'.$needle.'}}']=implode(' ',(\SourcePot\Datapool\Foundation\Backbone::CSP_SOURCES[$needle]??[]));
         }
         foreach(self::HTTP_HEADER as $headerLine){
             foreach($replacements as $needle=>$replacement){

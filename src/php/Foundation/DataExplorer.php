@@ -15,8 +15,6 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     public const MAX_TEST_TIME=3000000000;   // in nanoseconds
     public const MAX_PROC_TIME=60000000000;   // in nanoseconds
 
-    private const ROW_COUNT_LIMIT=FALSE;
-
     private const SIGNAL_EXPIRY_THRESHOLD='-P10D';  // Negative DateTimeIntervall string, e.g. '-P1D' for 1 day
     
     private const STYLE_CLASSES=[
@@ -47,11 +45,12 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     ];
     
     private $oc=[];
+    private $definitionCompleted=FALSE;
     
     private $entryTable='';
     private $entryTemplate=[
         'Read'=>['type'=>'SMALLINT UNSIGNED','value'=>'MEMBER_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
-        'Write'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_CONTENTADMIN_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
+        'Write'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_CONTENTADMIN_R','Description'=>'This is the entry specific Write access setting. It is a bit-array.'],
     ];
     
     public $definition=[
@@ -84,7 +83,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
                 'File upload'=>['@function'=>'select','@options'=>['No','Yes'],'@default'=>0],
                 'File upload extract archive'=>['@function'=>'select','@options'=>['No','Yes'],'@default'=>0],
                 'File upload extract email parts'=>['@function'=>'select','@options'=>['No','Yes'],'@default'=>0],
-                'pdf-file parser'=>['@function'=>'select','@options'=>[],'@default'=>0],
+                // 'pdf-file parser' definition is added by completeDefinition()
                 'Delete selected entries'=>['@function'=>'select','@options'=>['No','Yes'],'@default'=>1],
             ],
         ],
@@ -164,6 +163,9 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     
     private function completeDefinition():void
     {
+        // the options only need to be collected once per request
+        if ($this->definitionCompleted){return;}
+        $this->definitionCompleted=TRUE;
         // add Source selector
         $sourceOptions=[''=>''];
         $dbInfo=$this->oc['SourcePot\Datapool\Foundation\Database']->getEntryTemplate(FALSE);
@@ -220,7 +222,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     */
     public function getDataExplorer(string $callingClass):array
     {
-        $return=['isEditMode'=>$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'isEditMode'),'contentHtml'=>''];
+        $return=['isEditMode'=>$this->isEditMode(),'contentHtml'=>''];
         // add canvas element
         $return['canvasElement']=$this->canvasFormProcessing($callingClass);
         // create explorer html
@@ -230,8 +232,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         $return['explorerHtml']=$this->oc['SourcePot\Datapool\Foundation\Element']->element($articleArr);
         $return['explorerHtml'].=$cntrHtmlArr['processor'];
         // create content html
-        $isEditMode=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'isEditMode',FALSE);
-        if (!empty($return['canvasElement']['Content']['Widgets']["Processor"]) && !$isEditMode){
+        if (!empty($return['canvasElement']['Content']['Widgets']["Processor"]) && !$return['isEditMode']){
             $canvasElement=$return['canvasElement'];
             $processor=$canvasElement['Content']['Widgets']["Processor"];
             if (isset($this->oc[$processor])){
@@ -255,13 +256,22 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
             $elementSelector=['Source'=>key($formData['cmd'][$cmd])];
             $elementSelector['EntryId']=key($formData['cmd'][$cmd][$elementSelector['Source']]);
             $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($elementSelector);
+            if (empty($canvasElement)){
+                // e.g. deleted by another user in the meantime
+                return $this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'selectedCanvasElement');
+            }
             $this->addUserAction($canvasElement,$formData);
         }
         if (isset($formData['cmd']['select'])){
             $canvasElement=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,'selectedCanvasElement',$canvasElement);
-            $this->addUserAction($canvasElement,$formData);
         } else if (isset($formData['cmd']['delete'])){
             $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($canvasElement);
+            // the deleted canvas element must not stay selected
+            $selected=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'selectedCanvasElement');
+            if (($selected['EntryId']??'')===$canvasElement['EntryId']){
+                $this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,'selectedCanvasElement',[]);
+            }
+            $canvasElement=[];
         } else if (isset($formData['cmd']['view'])){
             $canvasElement=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,'selectedCanvasElement',$canvasElement);
             $selector=$canvasElement['Content']['Selector'];
@@ -274,6 +284,15 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         return $canvasElement;
     }
     
+    /**
+    * Edit mode is stored in the page state and only available to content admins.
+    */
+    private function isEditMode():bool
+    {
+        $isEditMode=!empty($this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'isEditMode',FALSE));
+        return $isEditMode && $this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R');
+    }
+
     /**
     * Creates html control panel with two parts: 'cntr' and 'processor'.
     * @param    string $callingClass  Class calling this method
@@ -292,13 +311,12 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
             $entry=array_merge($this->tags[key($formData['cmd'])],$entry);
             $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->insertEntry($entry);
         }
-        // build control html
-        $isEditMode=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'isEditMode',FALSE);
-        $isEditMode=$this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R',$isEditMode,FALSE);
-        if (!$this->oc['SourcePot\Datapool\Foundation\Access']->isContentAdmin()){$isEditMode=FALSE;}
+        // build control html, the canvas controls are for content admins only
+        $isEditMode=$this->isEditMode();
+        $isContentAdmin=$this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R');
         $matrix=[];
         foreach($this->tags as $key=>$tag){
-            if ($tag['showEditMode']!==$isEditMode || $this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R',FALSE,TRUE)){
+            if (!$isContentAdmin || $tag['showEditMode']!==$isEditMode){
                 continue;
             }
             $btn=$tag;
@@ -348,9 +366,9 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         // create html
         $selectedCanvasElement=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'selectedCanvasElement');
         $html='';
-        $selector=['Source'=>$this->entryTable,'Group'=>'Canvas elements','Folder'=>$callingClass];
-        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector) as $entry){
-            $html.=$this->canvasElement2html(__CLASS__,__FUNCTION__,$entry,$selectedCanvasElement);
+        $isEditMode=$this->isEditMode();
+        foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($this->canvasSelector($callingClass)) as $entry){
+            $html.=$this->canvasElement2html(__CLASS__,__FUNCTION__,$entry,$selectedCanvasElement,$isEditMode);
         }
         $html='<div id="canvas">'.$html.'</div>';
         $html='<div id="canvas-wrapper" style="width:100%;overflow-x:auto;overflow-y:hidden;">'.$html.'</div>';
@@ -362,10 +380,12 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     * @param    string  $callingClass  Class calling this method
     * @param    string  $callingFunction  Method calling this method
     * @param    array   $canvasElement  Canvas element array
-    * @param    bool    $selectedCanvasElement  TRUE if canvas element is selected
+    * @param    array|bool  $selectedCanvasElement  The selected canvas element
+    * @param    bool    $isEditMode  TRUE if the canvas is in edit mode
     * @return   string  Html replesenting the canvas element
     */
-    private function canvasElement2html($callingClass,$callingFunction,$canvasElement,$selectedCanvasElement=FALSE){
+    private function canvasElement2html($callingClass,$callingFunction,$canvasElement,$selectedCanvasElement=FALSE,bool $isEditMode=FALSE):string
+    {
         $rowCount=FALSE;
         $element=['tag'=>'div'];
         // get canvas element style
@@ -376,8 +396,6 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
             }
         }
         $text=$canvasElement['Content']['Style']['Text'];
-        $isEditMode=!empty($this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,'isEditMode',FALSE));
-        $isEditMode=$this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R',$isEditMode,FALSE);
         if ($isEditMode){
             $btnArr=['tag'=>'button','value'=>'edit','Source'=>$canvasElement['Source'],'EntryId'=>$canvasElement['EntryId'],'keep-element-content'=>TRUE,'class'=>'canvas-element-btn'];
             $btnArr['callingClass']=$callingClass;
@@ -405,17 +423,13 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
                 }
             } else {
                 // canvas element view button
-                $element=$canvasElement;
+                $element=['tag'=>'button','title'=>$canvasElement['Name']??''];
                 $element['key']=['view',$canvasElement['Source'],$canvasElement['EntryId']];
                 $element['id']=md5('view'.$canvasElement['EntryId'].__FUNCTION__);
-                $element['tag']='button';
                 $style['z-index']='5';
                 $style['box-sizing']='content-box';
                 $rowCountSelector=$canvasElement['Content']['Selector'];
-                $rowCount=$this->oc['SourcePot\Datapool\Foundation\Database']->getRowCount($rowCountSelector,TRUE,'Read',FALSE,TRUE,self::ROW_COUNT_LIMIT,FALSE,TRUE);
-                if ($rowCount===self::ROW_COUNT_LIMIT){
-                    $rowCount='>'.$rowCount;
-                }
+                $rowCount=$this->oc['SourcePot\Datapool\Foundation\Database']->getRowCount($rowCountSelector,TRUE,'Read',FALSE,TRUE,FALSE,FALSE,TRUE);
             }
             if (!empty($canvasElement['Content']['Dynamic style']['Signal'])){
                 $element['dynamic-style-id']=$canvasElement['EntryId'];
@@ -513,7 +527,12 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
                 if ($skipCanvasProcessingElements && $callingClass!=='SourcePot\Datapool\Processing\CanvasProcessing' && $entry['Content']['Style']['Text']==='&#9881;'){
                     continue;
                 }
-                $elements[$entry['Content']['Style']['Text']]=$entry;
+                // the label is the key, repeated labels get a suffix so no canvas element is lost, e.g. "Living room (2)"
+                $label=$entry['Content']['Style']['Text'];
+                for($index=2;isset($elements[$label]);$index++){
+                    $label=$entry['Content']['Style']['Text'].' ('.$index.')';
+                }
+                $elements[$label]=$entry;
             }
             ksort($elements);
         } else {
@@ -533,6 +552,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     {
         $canvasElement=current($this->getCanvasElements('',$entryId));
         if (isset($canvasElement['Content']['Selector'])){
+            $selector=[];
             foreach($canvasElement['Content']['Selector'] as $key=>$value){
                 if (empty($value)){continue;}
                 $selector[$key]=$value;
@@ -653,10 +673,6 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         if (!$this->oc['SourcePot\Datapool\Foundation\Access']->accessSpecificValue('ALL_CONTENTADMIN_R')){
             return '';
         }
-        $selectors=[];
-        foreach($GLOBALS['dbInfo'] as $table=>$infoArr){
-            $selectors[$table]=['Source'=>$table,'Folder'=>$callingClass];
-        }
         $selectors=['dataexplorer'=>['Source'=>'dataexplorer','Folder'=>$callingClass]];
         foreach($this->oc['SourcePot\Datapool\Root']->getImplementedInterfaces('SourcePot\Datapool\Interfaces\Processor') as $classWithNamespace){
             $source=$this->oc['SourcePot\Datapool\Root']->class2source($classWithNamespace);
@@ -670,16 +686,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
             $exportFileName=date('Y-m-d').' '.$className.' '.$callingClassName.' dump.zip';
             $this->oc['SourcePot\Datapool\Foundation\Filespace']->downloadExportedEntries($selectors,$exportFileName);
         } else if (isset($formData['cmd']['Import'])){
-            $tmpFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getTmpDir().'tmp.zip';
-            $success=move_uploaded_file($formData["files"]["import files"][0]['tmp_name'],$tmpFile);
-            if ($success){
-                foreach($selectors as $selector){
-                    $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($selector);
-                }
-                $this->oc['SourcePot\Datapool\Foundation\Filespace']->importEntries($tmpFile,$formData["files"]["import files"][0]['name']);
-            } else {
-                $this->oc['logger']->log('notice','Import of "{name}" failed',$formData["files"]["import files"][0]);    
-            }
+            $this->importBackup($selectors,$formData['files']['import files'][0]??[]);
         }
         $btnArr=['tag'=>'button','keep-element-content'=>TRUE,'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'style'=>['float'=>'left','clear'=>'both','margin'=>'0.5em 5px;']];
         $html='';
@@ -697,9 +704,48 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     }
 
     /**
-    * Export/import form linked to the App.
+    * Replaces the app's canvas and processor entries by a backup. The existing entries are only deleted
+    * after the uploaded file was checked to be a readable backup zip containing entries.
+    * @param    array   $selectors  Selectors of the entries to be replaced
+    * @param    array   $fileArr    Uploaded file ($_FILES format)
+    * @return   bool    TRUE if the backup was imported
+    */
+    private function importBackup(array $selectors,array $fileArr):bool
+    {
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'name'=>$fileArr['name']??''];
+        if (empty($fileArr['tmp_name']) || intval($fileArr['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_OK){
+            $this->oc['logger']->log('notice','Import failed: please select a backup file first',$context);
+            return FALSE;
+        }
+        $tmpFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getPrivatTmpDir(__FUNCTION__).'backup.zip';
+        if (!move_uploaded_file($fileArr['tmp_name'],$tmpFile)){
+            $this->oc['logger']->log('notice','Import of "{name}" failed: uploaded file could not be stored',$context);
+            return FALSE;
+        }
+        // check the backup before anything is deleted
+        $entryCount=0;
+        $zip=new \ZipArchive;
+        if ($zip->open($tmpFile)===TRUE){
+            for($index=0;$index<$zip->numFiles;$index++){
+                if (str_ends_with(strval($zip->getNameIndex($index)),'.json')){$entryCount++;}
+            }
+            $zip->close();
+        }
+        if ($entryCount===0){
+            $this->oc['logger']->log('notice','Import of "{name}" failed: the file is no backup zip or contains no entries, nothing was changed',$context);
+            return FALSE;
+        }
+        foreach($selectors as $selector){
+            $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($selector);
+        }
+        $this->oc['SourcePot\Datapool\Foundation\Filespace']->importEntries($tmpFile,$context['name']);
+        return TRUE;
+    }
+
+    /**
+    * Spreadsheet settings widget linked to the App.
     * @param    string  $callingClass  Is the class calling this method
-    * @return   string  Import/export html form
+    * @return   string  Spreadsheet settings html
     */
     private function spreadsheetSettingsHtml(string $callingClass):string
     {
@@ -719,9 +765,15 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($selectedStatusEntry);
     }
 
+    /**
+    * Called through js.php: shows which canvas element other users are working on. Members only, it contains user names.
+    */
     public function getUserActions($data):array
     {
         $userActions=[];
+        if (!$this->oc['SourcePot\Datapool\Foundation\Access']->isMember()){
+            return $userActions;
+        }
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator(['Source'=>$this->getEntryTable(),'Group'=>'User action'],TRUE) as $userAction){
             if ($userAction['Folder']===$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId()){continue;}
             $userActions[$userAction['Folder']]=[
@@ -734,12 +786,16 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         return $userActions;
     }
 
-    public function getDynamicStyle($data)
+    /**
+    * Called through js.php: returns the style of a canvas element with a signal attached, read with the current user's rights.
+    */
+    public function getDynamicStyle($data):array
     {
         // get canvas-element with attached signal
+        if (empty($data['dynamic-style-id']) || !is_string($data['dynamic-style-id'])){return [];}
         $canvasElementSelector=['Source'=>$this->entryTable,'EntryId'=>$data['dynamic-style-id']];
-        $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($canvasElementSelector,TRUE);
-        if (!isset($canvasElement['Content']['Dynamic style'])){return [];}
+        $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($canvasElementSelector,FALSE,'Read');
+        if (empty($canvasElement['Content']['Dynamic style']['Signal'])){return [];}
         // get signal properties
         $signalSelector=['Source'=>$this->oc['SourcePot\Datapool\Foundation\Signals']->getEntryTable(),'EntryId'=>$canvasElement['Content']['Dynamic style']['Signal']];
         $signalProperties=$this->oc['SourcePot\Datapool\Foundation\Signals']->getSignalPropertiesById($signalSelector);
@@ -748,7 +804,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         $profile=$canvasElement['Content']['Dynamic style']['Active, if <b>x</b> is not too old and...']??'';
         $maxAge=intval($canvasElement['Content']['Dynamic style']['Max age of <b>x</b> [sec],</br><b>x</b> is the latest signal value']??0);
         $a=floatval($canvasElement['Content']['Dynamic style']['Value <b>a</b>']??0);
-        if ($maxAge<$signalProperties['lastValueAge'] || !isset($signalProperties['lastValue'])){
+        if (!isset($signalProperties['lastValue']) || $maxAge<($signalProperties['lastValueAge']??PHP_INT_MAX)){
             // is not active
         } else if ($profile=='absolute>'){
             $isActive=($signalProperties['lastValue']>$a);
@@ -765,7 +821,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
     public function initProcessorResult(string $callingClass, bool|int $isTestRun=FALSE, $keepSourceEntries=0):array
     {
         $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
-        $maxProcTime=($isTestRun===TRUE)?\SourcePot\Datapool\Foundation\DataExplorer::MAX_TEST_TIME:\SourcePot\Datapool\Foundation\DataExplorer::MAX_PROC_TIME;
+        $maxProcTime=($isTestRun===TRUE)?self::MAX_TEST_TIME:self::MAX_PROC_TIME;
         $maxProcTimeDisabled=(intval($keepSourceEntries)===1 && $isTestRun!==TRUE);
         $runType=($isTestRun===FALSE)?'NORMAL RUN':(($isTestRun===TRUE)?'TEST RUN':'PROCESSOR SPECIFIC RUN');
         $result=[
@@ -797,7 +853,7 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         $result['cntr']['isSkipRow']=boolval($entry['isSkipRow']);
         if ($result['cntr']['timeLimitReached']){
             if (($entry['rowCount']-$result['Statistics']['Entries touched']['Value'])>0){
-                $result['Statistics']['Info']['Value'][]='Imcomplete run ('.round($result['Statistics']['Entries touched']['Value']/$entry['rowCount']*100,2).'% processed)';
+                $result['Statistics']['Info']['Value'][]='Incomplete run ('.round($result['Statistics']['Entries touched']['Value']/$entry['rowCount']*100,2).'% processed)';
                 $result['cntr']['incompleteRun']=TRUE;
             }
             $result['Statistics']['Info']['Value'][]='Time limit reached';
@@ -814,9 +870,8 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         $processingTimeSec=(hrtime(TRUE)-$result['cntr']['scriptStartTimestamp'])/1e+9;
         $result['Statistics']['Processing time [sec]']['Value']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->float2str($processingTimeSec,3);
         $result['Statistics']['Script time']=['Value'=>date('Y-m-d H:i:s')];
-        $processingTime=intval($result['Statistics']['Processing time [sec]']['Value']);
-        if (!empty($processingTime)){
-            $entriesPerSec=intval($result['Statistics']['Entries touched']['Value'])/$processingTime;
+        if ($processingTimeSec>0){
+            $entriesPerSec=intval($result['Statistics']['Entries touched']['Value'])/$processingTimeSec;
             $result['Statistics']['Info']['Value'][]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->float2str($entriesPerSec,1).' entries per sec';
         }
         $result['Statistics']['Info']['Value']=implode('<br/>',$result['Statistics']['Info']['Value']);

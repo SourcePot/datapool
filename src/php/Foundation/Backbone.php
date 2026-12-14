@@ -12,8 +12,8 @@ namespace SourcePot\Datapool\Foundation;
 
 class Backbone{
 
-    public const EXTERNAL_SOURCES=[
-        // Content-Security-Policy
+    // external sources added to the Content-Security-Policy header, see Root::sendHeader()
+    public const CSP_SOURCES=[
         'img-src'=>[
             'https://tile.openstreetmap.org',
             'https://unpkg.com/leaflet@1.9.4/dist/images/',
@@ -24,10 +24,11 @@ class Backbone{
         'style-src-elem'=>[
             'https://cdn.jsdelivr.net/npm/pannellum@2.5.6/build/pannellum.css',
         ],
-        'script-src'=>[
-        
-        ],
-        // Header files
+        'script-src'=>[],
+    ];
+
+    // external libraries added to the page header
+    private const EXTERNAL_HEADER_FILES=[
         'leaflet css'=>[
             'tag'=>'link',
             'rel'=>'stylesheet',
@@ -88,7 +89,7 @@ class Backbone{
     {
         $this->oc=$oc;
         // get settings asap.
-        $settingsFile=$GLOBALS['dirs']['setup'].'Backbone\init.json';
+        $settingsFile=$GLOBALS['dirs']['setup'].'Backbone/init.json';
         $settings=$oc['SourcePot\Datapool\Root']->file2arr($settingsFile);
         if (isset($settings['Content'])){
             $this->settings=$settings['Content'];
@@ -108,7 +109,8 @@ class Backbone{
     public function init():void
     {
         $this->styleClassSelectorCmdProcessing();
-        if ($webPageStyleSheet=$this->oc['SourcePot\Datapool\Cookies\Cookies']->getSettingsCookieValue('Web page style')){
+        $webPageStyleSheet=$this->oc['SourcePot\Datapool\Cookies\Cookies']->getSettingsCookieValue('Web page style');
+        if (is_string($webPageStyleSheet) && isset($this->getStyleSheets()[$webPageStyleSheet])){
             $this->webPageStyleSheet=$webPageStyleSheet;
         }
         // add placeholder
@@ -144,7 +146,7 @@ class Backbone{
         ];
         $arr['page html']='';
         $arr['page html'].="<!DOCTYPE html>".PHP_EOL;
-        $arr['page html'].='<html xmlns="http://www.w3.org/1999/xhtml" lang="'.$lngCode.'">'.PHP_EOL;
+        $arr['page html'].='<html lang="'.$lngCode.'">'.PHP_EOL;
         // page header
         $arr['page html'].='<head>'.PHP_EOL;
         $arr['page html'].='<meta charset="'.htmlspecialchars($this->settings['charset'],ENT_QUOTES,'UTF-8').'">'.PHP_EOL;
@@ -190,8 +192,8 @@ class Backbone{
             }
             // add file to header
             $elArr=self::HEADER_FILES_TEMPLATES[$fileArr['extension']];
-            $srcAttr=self::HEADER_FILES_TEMPLATES[$fileArr['extension']]['srcAttr'];
-            $elArr[$srcAttr]=$fileName;
+            $elArr[$elArr['srcAttr']]=$fileName;
+            unset($elArr['srcAttr']);
             if (strpos($fileName,'jquery-ui')!==FALSE){
                 $jQueryUIImport.=$this->oc['SourcePot\Datapool\Foundation\Element']->element($elArr).PHP_EOL;
             } else if (strpos($fileName,'jquery')!==FALSE){
@@ -204,13 +206,8 @@ class Backbone{
         }
         $arr['toReplace']['{{head}}']=$jQueryImport.$jQueryUIImport.$arr['toReplace']['{{head}}'];
         // external libraries
-        foreach(self::EXTERNAL_SOURCES as $element){
-            $fileArr=pathinfo($element['href']??$element['src']??'');
-            if (($fileArr['extension']??'')!=='css' && ($fileArr['extension']??'')!=='js'){
-                continue;
-            }
+        foreach(self::EXTERNAL_HEADER_FILES as $element){
             $arr['toReplace']['{{head}}'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element($element);
-            $headerFiles['EXTERNAL_'.$fileArr['extension']][]=$fileArr['filename'];
         }
         // documentation of header files
         if (empty($headerFiles['ico'])){
@@ -221,7 +218,6 @@ class Backbone{
 
     public function addHtmlPageBody(array $arr):array
     {
-        $arr['toReplace']['{{bgMedia}}']='{{bgMedia}}';
         $arr['toReplace']['{{body}}'].='{{firstMenuBar}}'.PHP_EOL;
         $arr['toReplace']['{{body}}'].='{{secondMenuBar}}'.PHP_EOL;
         // main
@@ -248,29 +244,33 @@ class Backbone{
         return $arr;
     }
 
-    private function styleClassSelectorCmdProcessing()
+    /**
+    * Returns the available page stylesheets "main*.css" in the media folder, e.g. ['main'=>'main.css','main_dark'=>'main_dark.css']
+    */
+    private function getStyleSheets():array
+    {
+        $styleSheets=[];
+        foreach(glob($GLOBALS['relDirs']['media'].'/main*.css') as $file){
+            $styleSheets[pathinfo($file,PATHINFO_FILENAME)]=basename($file);
+        }
+        ksort($styleSheets);
+        return $styleSheets;
+    }
+
+    private function styleClassSelectorCmdProcessing():void
     {
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,'styleClassSelector');
-        if (isset($formData['cmd']['set'])){
-            $this->oc['SourcePot\Datapool\Cookies\Cookies']->setSettingsCookie('Web page style',$formData['val']['webPageStyleSheet']);
+        $webPageStyleSheet=$formData['val']['webPageStyleSheet']??NULL;
+        if (isset($formData['cmd']['set']) && is_string($webPageStyleSheet) && isset($this->getStyleSheets()[$webPageStyleSheet])){
+            $this->oc['SourcePot\Datapool\Cookies\Cookies']->setSettingsCookie('Web page style',$webPageStyleSheet);
         }
-    } 
+    }
 
     public function styleClassSelector(array $arr):string
     {
-        $html='';
         $select=['callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'key'=>['webPageStyleSheet'],'excontainer'=>TRUE];
-        $select['selected']=$this->oc['SourcePot\Datapool\Cookies\Cookies']->getSettingsCookieValue('Web page style');
-        $wwwMediaFiles=scandir($GLOBALS['relDirs']['media']);
-        sort($wwwMediaFiles);
-        foreach($wwwMediaFiles as $wwwMediaFile){
-            $fileName=$GLOBALS['relDirs']['media'].'/'.$wwwMediaFile;
-            $fileArr=pathinfo($fileName);
-            if (($fileArr['extension']??'')!=='css' || strpos($fileArr['filename'],'main')!==0){
-                continue;
-            }
-            $select['options'][$fileArr['filename']]=$wwwMediaFile;
-        }
+        $select['selected']=$this->webPageStyleSheet;
+        $select['options']=$this->getStyleSheets();
         $html=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->select($select);
         $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'input','type'=>'submit','value'=>'Save','key'=>['set'],'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'excontainer'=>TRUE]);
         return $html;
