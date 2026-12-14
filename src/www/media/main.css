@@ -830,15 +830,15 @@ div.calendar-timeline{
     border:2px solid var(--attentionColor);
 }
 /** STATUS **/
-.status-off{
+.status-off,input.status-off{
     color:var(--color);
     background-color:var(--green);
 }
-.status-on{
+.status-on,input.status-on{
     color:var(--bgColor);
     background-color:var(--blueH);
 }
-.status-on,.status-off{
+.status-on,.status-off,input.status-on,input.status-off{
     clear:none;
     min-width:4rem;
     padding:0.1rem;
