@@ -99,7 +99,8 @@ jQuery(document).ready(function(){
             submitForm(this,containerId);
         });
         RELOAD_TRIGGERS.forEach(function([elements,eventName,enterOnly]){
-            wrapper.find(elements).not('[excontainer]').off(eventName).on(eventName,function(e){
+            // upload fields are handled by fileupload.js
+            wrapper.find(elements).not('[excontainer]').not('.file-upload').off(eventName).on(eventName,function(e){
                 if (enterOnly){
                     if (e.which!=13){return;}
                     e.preventDefault();

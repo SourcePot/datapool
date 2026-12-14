@@ -29,7 +29,15 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         'Phone_placeholder'=>'+49...',
         'Message'=>'Message*',
         'Message_placeholder'=>'Enter your message here...',
+        'Sent'=>'Thank you for your message',
+        'Failed'=>'Sorry, your message could not be sent. Please try again later.',
+        'Rate_limit'=>'Too many messages, please try again later.',
     ];
+
+    // contact form: max. messages per hour from one IP address and in total
+    private const CONTACT_FORM_LIMIT_PER_IP=3;
+    private const CONTACT_FORM_LIMIT_TOTAL=20;
+    private const CONTACT_FORM_RATE_FILE='contactFormRate.json';
 
     private const SMTP_PORTS=[
         25=>'25 (standard)',
@@ -83,7 +91,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             'Password'=>['@tag'=>'input','@type'=>'password','@default'=>'','@excontainer'=>TRUE],
             'IMAP server'=>['@tag'=>'input','@type'=>'text','@default'=>'smtp.strato.de','@excontainer'=>TRUE],
             'Security'=>['@function'=>'select','@options'=>self::AUTHENTIFICATION_ENCRYPTION,'@value'=>'STARTTLS','@excontainer'=>TRUE],
-            'Validate certificate'=>['@function'=>'select','@options'=>['No','Yes'],'@value'=>0,'@excontainer'=>TRUE],
+            'Validate certificate'=>['@function'=>'select','@options'=>['No','Yes'],'@value'=>1,'@excontainer'=>TRUE],
             'Port'=>['@function'=>'select','@options'=>self::IMAP_PORTS,'@value'=>993,'@excontainer'=>TRUE],
             'Timeout'=>['@tag'=>'input','@type'=>'number','@default'=>30,'@excontainer'=>TRUE],
             'Proxy [array json-encoded]'=>['@tag'=>'input','@type'=>'text','@default'=>'','@excontainer'=>TRUE],
@@ -143,19 +151,19 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     */
     public function job(array $vars):array
     {
+        // one inbox per job run, the list is refilled when all inboxes are processed
+        $vars['Inboxes']=array_values(array_filter($vars['Inboxes']??[],'is_string'));
         if (empty($vars['Inboxes'])){
             $selector=['Class'=>__CLASS__.'-rec'];
-            $vars['Inboxes']=[];
             foreach($this->oc['SourcePot\Datapool\Foundation\Filespace']->entryIterator($selector,TRUE,'Read') as $entry){
-                $vars['Inboxes'][]=$entry['EntryId'];
+                $vars['Inboxes'][]=strval($entry['EntryId']);
             }
         }
-        $vars['Inboxes to process']=count($vars['Inboxes']??[]);
+        $vars['Inboxes to process']=count($vars['Inboxes']);
         if (!empty($vars['Inboxes'])){
-            $currentInboxKey=key($vars['Inboxes']);
-            $vars['Result']=$this->todaysEmails($vars['Inboxes'][$currentInboxKey]);
-            $vars['Inbox processed']=$vars['Inboxes'][$currentInboxKey];
-            $vars['Inboxes'][$currentInboxKey]=NULL;
+            $inboxId=array_shift($vars['Inboxes']);
+            $vars['Result']=$this->todaysEmails($inboxId);
+            $vars['Inbox processed']=$inboxId;
         }
         return $vars;
     }
@@ -197,9 +205,9 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $canvasElement=['Source'=>$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->getEntryTable(),'EntryId'=>$id];
         $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($canvasElement,TRUE);
         if (isset($canvasElement['Content']['Selector'])){
-            $canvasElement['Content']['Selector']['Group']=$canvasElement['Content']['Selector']['Group']?:$templateSelector['Group'];
-            $canvasElement['Content']['Selector']['Folder']=$canvasElement['Content']['Selector']['Folder']?:$templateSelector['Folder'];
-            $canvasElement['Content']['Selector']['Name']=$canvasElement['Content']['Selector']['Name']?:$templateSelector['Name'];
+            $canvasElement['Content']['Selector']['Group']=($canvasElement['Content']['Selector']['Group']??'')?:($templateSelector['Group']??'');
+            $canvasElement['Content']['Selector']['Folder']=($canvasElement['Content']['Selector']['Folder']??'')?:($templateSelector['Folder']??'');
+            $canvasElement['Content']['Selector']['Name']=($canvasElement['Content']['Selector']['Name']??'')?:($templateSelector['Name']??'');
             return $this->oc['SourcePot\Datapool\Tools\MiscTools']->arrRemoveEmpty($canvasElement['Content']['Selector']);
         } else {
             return [];
@@ -218,6 +226,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             'IMAP server'=>'imap.strato.de',
             'Security'=>'STARTTLS',
             'Port'=>143,
+            'Validate certificate'=>1,
         ];
         return $this->oc['SourcePot\Datapool\Foundation\Filespace']->entryByIdCreateIfMissing($setting,TRUE);
     }
@@ -225,12 +234,18 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     private function receiverSetting2mailboxArr($id):array
     {
         $setting=$this->getReceiverSetting($id);
-        $encryptionAuthentication= match($setting['Content']['Security']){
+        $security=strval($setting['Content']['Security']??'STARTTLS');
+        $encryptionAuthentication=match($security){
             'OAuth'=>['encryption'=>'ssl','authentication'=>'oauth'],
             'STARTTLS'=>['encryption'=>'starttls','authentication'=>'plain'],
             'SSL'=>['encryption'=>'ssl','authentication'=>'plain'],
             'Unencrypted'=>['encryption'=>NULL,'authentication'=>'plain'],
+            default=>NULL,
         };
+        if ($encryptionAuthentication===NULL){
+            $this->oc['logger']->log('warning','"{class}→{function}()": unknown security setting "{security}" for inbox "{id}", STARTTLS is used instead.',['class'=>__CLASS__,'function'=>__FUNCTION__,'security'=>$security,'id'=>$id]);
+            $encryptionAuthentication=['encryption'=>'starttls','authentication'=>'plain'];
+        }
         $mailboxArr=[
             'Enabled'=>$setting['Content']['Enabled']??0,
             'port'=>$setting['Content']['Port'],
@@ -240,7 +255,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             'username'=>$setting['Content']['User']??'',
             'password'=>$setting['Content']['Password']??'',
             'encryption'=>$encryptionAuthentication['encryption']??'',
-            'validate_cert'=>boolval($setting['Content']['Validate certificate'])??TRUE,
+            'validate_cert'=>boolval($setting['Content']['Validate certificate']??TRUE),
             'authentication'=>$encryptionAuthentication['authentication'],
             'proxy'=>json_decode($setting['Content']['Proxy [array json-encoded]']??'[]'),
             'Folder'=>$setting['Content']['Email account folder']??'',
@@ -267,7 +282,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                         $matrix[$folder->name()]['trStyle']=['background-color'=>'#ccc'];
                     }
                 }
-            } catch(\Exception $e){
+            } catch(\Throwable $e){
                 $matrix['Error'][]=$e->getMessage();
             }
         }
@@ -283,22 +298,28 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $context['notice']='Mailbox is not enabled, please check settings.';
             return $context;
         }
-        $mailbox=new Mailbox($mailboxArr);
-        if (empty($mailboxArr['Folder'])){
-            $folder=$mailbox->inbox();
-        } else {
-            $folder=$mailbox->folders()->find($mailboxArr['Folder']);
-        }
-        if (empty($folder)){
-            $context['notice']='Mailbox folder "'.$mailboxArr['Folder'].'" not found, please check settings.';
-            return $context;
-        }
-        //create entry template
-        $entry=$this->id2entrySelector($inboxId,['Folder'=>$mailboxArr['Folder']?:'INBOX']);
-        $entry['Expires']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','P10D');
-        foreach($folder->messages()->since(Carbon::now()->subDays(7))->withHeaders()->withFlags()->withBody()->get() as $message){
-            $inboxId=$mailboxArr['host'].$mailboxArr['username'].$message->uid();
-            $context=$this->messageObj2entries($entry,$message,$inboxId,$context);
+        try{
+            $mailbox=new Mailbox($mailboxArr);
+            if (empty($mailboxArr['Folder'])){
+                $folder=$mailbox->inbox();
+            } else {
+                $folder=$mailbox->folders()->find($mailboxArr['Folder']);
+            }
+            if (empty($folder)){
+                $context['notice']='Mailbox folder "'.$mailboxArr['Folder'].'" not found, please check settings.';
+                return $context;
+            }
+            //create entry template
+            $entry=$this->id2entrySelector($inboxId,['Folder'=>$mailboxArr['Folder']?:'INBOX']);
+            $entry['Expires']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','P10D');
+            foreach($folder->messages()->since(Carbon::now()->subDays(7))->withHeaders()->withFlags()->withBody()->get() as $message){
+                $messageInboxId=$mailboxArr['host'].$mailboxArr['username'].$message->uid();
+                $context=$this->messageObj2entries($entry,$message,$messageInboxId,$context);
+            }
+        } catch(\Throwable $e){
+            // e.g. server not reachable, login failed
+            $context['errors']=$e->getMessage();
+            $this->oc['logger']->log('warning','"{class}→{function}()": reading inbox "{inbox}" failed with "{errors}".',['class'=>__CLASS__,'function'=>__FUNCTION__,'inbox'=>$inboxId,'errors'=>$context['errors']]);
         }
         return $context;
     }
@@ -316,7 +337,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $entry['Params']['Email']=array_merge($headers,$entry['Params']['Email']??[]);
         $entry['Params']['Email']['Inbox id']=$inboxId;
         // add content to entry
-        $entry['Content']['Subject']=$headers['SUBJECT']?:$headers['Subject']?:'{Missing subject}';
+        $entry['Content']['Subject']=($headers['SUBJECT']??'')?:($headers['Subject']??'')?:'{Missing subject}';
         $entry['Content']['Message']=$message->body??'';
         $entry['Content']['File content']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags($entry['Content']['Message']);
         $entry['attachments']=$message->attachments??[];
@@ -351,7 +372,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
 
     private function mail2entry(array $entry,$message,array $context):array
     {
-        $id=$entry['message-id']?:($this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($entry['Params']['Email'],TRUE));
+        $id=($entry['message-id']??'')?:($this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($entry['Params']['Email'],TRUE));
         $nameBase=mb_substr($entry['Content']['Subject'],0,200).'... ('.$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($id,TRUE);
         // message text entry
         $entry['Source']=$entry['Source']??$this->getEntryTable();
@@ -484,12 +505,25 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             } else {
 
             }
-            $mail->SMTPAuth=TRUE;
-            $mail->Username=$smtpSettings['User'];
-            $mail->Password=$smtpSettings['Password'];
+            // authentication
+            $authenticationMethod=$smtpSettings['Authentication method']??'normal_password';
+            if ($authenticationMethod==='no_authentication'){
+                $mail->SMTPAuth=FALSE;
+            } else {
+                $mail->SMTPAuth=TRUE;
+                $mail->Username=$smtpSettings['User']??'';
+                $mail->Password=$smtpSettings['Password']??'';
+                if ($authenticationMethod==='encrypted_password'){
+                    $mail->AuthType='CRAM-MD5';
+                } else if ($authenticationMethod!=='normal_password'){
+                    // PHPMailer does not support Kerberos/GSSAPI or NTLM
+                    $this->oc['logger']->log('notice','Email authentication method "{method}" is not supported, the method is selected automatically.',['method'=>$authenticationMethod]);
+                }
+            }
             // create header and body
             $mail->CharSet='UTF-8';
-            $mail->setFrom($smtpSettings['From']??$entry['Content']['From']??$smtpSettings['User'],$entry['Content']['FromName']);
+            $from=($smtpSettings['From']??'')?:($entry['Content']['From']??'')?:($smtpSettings['User']??'');
+            $mail->setFrom($from,$entry['Content']['FromName']??'');
             //$mail->addReplyTo('replyto@example.com', 'First Last');
             $mail->addAddress($entry['Content']['To'],$entry['Content']['ToName']??'');
             $mail->Subject=$entry['Content']['Subject'];
@@ -501,16 +535,16 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                 if ($skipSections[$section]??FALSE){continue;}
                 if (empty($hideSectionsName[$section])){
                     $section=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($section);
-                    $text=htmlspecialchars_decode($section)."\n\r";
+                    $text.=htmlspecialchars_decode($section)."\r\n";
                     $html.='<h1>'.$section.'</h1>';
                 }
-                $text=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags($content)."\n\r";
-                $html.='<div class="content">'.$content.'<div>';
+                $text.=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags(strval($content))."\r\n\r\n";
+                $html.='<div class="content">'.$content.'</div>';
             }
             $html=str_replace('{{html}}',$html,self::HTML_TEMPLATE);
             $html=str_replace('{{title}}','',$html);
             $mail->msgHTML($html);
-            $mail->AltBody=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags($text);
+            $mail->AltBody=$text;
             // add attachment
             if (isset($entry['file'])){
                 $mail->addAttachment($entry['file']);
@@ -519,8 +553,10 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                 $sentEntriesCount++;
                 $this->oc['logger']->log('info','Message "{Subject}" sent to "{To}"',$entry['Content']); 
             } else {
-                $entry['Content']['User']=$smtpSettings['User'];
-                $this->oc['logger']->log('notice','Failed to send message "{Subject}" to "{To}" via account "{User}" from "{From}"',$entry['Content']); 
+                $entry['Content']['User']=$smtpSettings['User']??'';
+                $entry['Content']['From']=$from;
+                $entry['Content']['Error']=$mail->ErrorInfo;
+                $this->oc['logger']->log('notice','Failed to send message "{Subject}" to "{To}" via account "{User}" from "{From}": {Error}',$entry['Content']); 
             }
         }
         return $sentEntriesCount;
@@ -590,24 +626,34 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         // process form
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing($arr['callingClass'],$arr['callingFunction']);
         $values=$formData['val'];
-        if (isset($formData['cmd']['send']) && empty($this->isInvalidForm($formData['val']))){
+        if (isset($formData['cmd']['send']) && empty($this->isInvalidForm($formData['val'])) && $this->contactFormLimitReached()){
+            $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>self::CONTACT_FORM['Rate_limit'],'class'=>'contact-form']);
+            $this->oc['logger']->log('notice','Contact form message not sent, limit of messages per hour reached.',[]);
+            return $arr;
+        } else if (isset($formData['cmd']['send']) && empty($this->isInvalidForm($formData['val']))){
             $pageTitle=$this->oc['SourcePot\Datapool\Foundation\Backbone']->getSettings('pageTitle');
             $email=htmlentities(mb_substr($formData['val']['Email'],0,255));
-            $phone=htmlentities(mb_substr($formData['val']['Phone'],0,30));
+            $phone=htmlentities(mb_substr($formData['val']['Phone']??'',0,30));
             $sentBy=$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract($currentUser,4);
             $message=htmlentities(mb_substr($formData['val']['Message'],0,1000));
             $message=str_replace("\n",'<br/>',$message);
             $content=[
-                'Subject'=>htmlentities($pageTitle).': '.$this->getSubjectOptions($template['Content'],intval($formData['val']['Subject'])),
+                'Subject'=>htmlentities($pageTitle).': '.$this->getSubjectOptions($template['Content']??[],intval($formData['val']['Subject']??0)),
                 'Message'=>$message,
                 'Provided email'=>$email,
                 'Provided phone number'=>$phone,
                 'Sent by'=>$sentBy,
             ];
-            $this->send($template['Content']['To'],['Content'=>$content]);
-            $this->oc['logger']->log('info','Message sent by "{Email}" via contact form.',$formData['val']);
-            $sentMatix=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($content);
-            $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$sentMatix,'caption'=>'Thank you for your message','hideKeys'=>TRUE,'hideHeader'=>TRUE,'keep-element-content'=>TRUE,'class'=>'contact-form']);
+            $this->contactFormCountMessage();
+            $sentCount=$this->send($template['Content']['To'],['Content'=>$content]);
+            if ($sentCount>0){
+                $this->oc['logger']->log('info','Message sent by "{Email}" via contact form.',$formData['val']);
+                $sentMatix=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($content);
+                $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$sentMatix,'caption'=>self::CONTACT_FORM['Sent'],'hideKeys'=>TRUE,'hideHeader'=>TRUE,'keep-element-content'=>TRUE,'class'=>'contact-form']);
+            } else {
+                $this->oc['logger']->log('notice','Message by "{Email}" via contact form could not be sent.',$formData['val']);
+                $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>self::CONTACT_FORM['Failed'],'class'=>'contact-form']);
+            }
             $refreshBtn=['tag'=>'input','type'=>'submit','value'=>'OK','class'=>'contact-form','callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'key'=>['refresh']];
             $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element($refreshBtn);
             return $arr;
@@ -635,7 +681,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             return $arr;
         }
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h2','element-content'=>'Subject','keep-element-content'=>TRUE]);
-        $subjectEl=['options'=>$this->getSubjectOptions($template['Content'],FALSE),'selected'=>intval($values['Subject']??0),'key'=>['Subject'],'class'=>'contact-form','callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'excontainer'=>TRUE];
+        $subjectEl=['options'=>$this->getSubjectOptions($template['Content']??[],FALSE),'selected'=>intval($values['Subject']??0),'key'=>['Subject'],'class'=>'contact-form','callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'excontainer'=>TRUE];
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->select($subjectEl);
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h2','element-content'=>self::CONTACT_FORM['Message'],'keep-element-content'=>TRUE]);
         $messageEl=['tag'=>'textarea','minlength'=>10,'element-content'=>$values['Message']??'','placeholder'=>self::CONTACT_FORM['Message_placeholder'],'class'=>'contact-form','callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction'],'key'=>['Message'],'excontainer'=>TRUE];
@@ -676,18 +722,75 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         return implode("\n",$isInvalid);
     }
 
-    private function getSubjectOptions($values,$getThisOption=FALSE):array|string
+    /**
+    * @return array|string All subject options (translated) or, if $getThisOption is an index, the selected option (untranslated).
+    * Empty lines are skipped, so the index matches the options of the select element.
+    */
+    private function getSubjectOptions(array $values,int|bool $getThisOption=FALSE):array|string
     {
-        $options=[];
-        $subjectOptions=explode("\n",$values['subjectOptions']?:'Miscellaneous');
-        foreach($subjectOptions as $index=>$subjectOption){
-            if ($getThisOption!==FALSE && $getThisOption===$index){
-                return $subjectOption;
+        $subjectOptions=[];
+        foreach(preg_split('/\R/',strval($values['subjectOptions']??'')) as $subjectOption){
+            $subjectOption=trim($subjectOption);
+            if ($subjectOption!==''){
+                $subjectOptions[]=$subjectOption;
             }
-            if (empty($subjectOption)){continue;}
+        }
+        if (empty($subjectOptions)){
+            $subjectOptions=['Miscellaneous'];
+        }
+        if ($getThisOption!==FALSE){
+            return $subjectOptions[$getThisOption]??$subjectOptions[0];
+        }
+        $options=[];
+        foreach($subjectOptions as $subjectOption){
             $options[]=$this->oc['SourcePot\Datapool\Foundation\Dictionary']->lng($subjectOption);
         }
         return $options;
+    }
+
+    /**
+    * @return bool TRUE if the contact form limit (messages per hour from this IP address or in total) is reached.
+    */
+    private function contactFormLimitReached():bool
+    {
+        $counts=$this->contactFormRate(FALSE);
+        $ip=$this->oc['SourcePot\Datapool\Root']->getIP(TRUE);
+        return count($counts['all'])>=self::CONTACT_FORM_LIMIT_TOTAL || count($counts['ip'][$ip]??[])>=self::CONTACT_FORM_LIMIT_PER_IP;
+    }
+
+    private function contactFormCountMessage():void
+    {
+        $this->contactFormRate(TRUE);
+    }
+
+    /**
+    * Reads and, if $addMessage is TRUE, updates the timestamps of contact form messages within the last hour.
+    */
+    private function contactFormRate(bool $addMessage):array
+    {
+        $counts=['all'=>[],'ip'=>[]];
+        $handle=fopen($GLOBALS['dirs']['setup'].self::CONTACT_FORM_RATE_FILE,'c+');
+        if ($handle===FALSE){return $counts;}
+        flock($handle,LOCK_EX);
+        $stored=json_decode(stream_get_contents($handle)?:'',TRUE);
+        $oldest=time()-3600;
+        $counts['all']=array_values(array_filter($stored['all']??[],fn($t)=>is_int($t) && $t>$oldest));
+        foreach(($stored['ip']??[]) as $ip=>$timestamps){
+            $timestamps=array_values(array_filter((array)$timestamps,fn($t)=>is_int($t) && $t>$oldest));
+            if (!empty($timestamps)){$counts['ip'][$ip]=$timestamps;}
+        }
+        if ($addMessage){
+            $ip=$this->oc['SourcePot\Datapool\Root']->getIP(TRUE);
+            $counts['all'][]=time();
+            $counts['ip'][$ip][]=time();
+        }
+        ftruncate($handle,0);
+        rewind($handle);
+        fwrite($handle,json_encode($counts));
+        fflush($handle);
+        flock($handle,LOCK_UN);
+        fclose($handle);
+        return $counts;
     }
 
     public function getHomeAppWidget(string $name):array

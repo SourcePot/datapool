@@ -41,6 +41,22 @@ class Container{
         $this->oc=$oc;
     }
 
+    /**
+    * Checks an uploaded file sent by fileupload.js and returns ['ok'=>bool,'msg'=>string]
+    */
+    private function uploadError(string $tagName):array
+    {
+        if (!isset($_SESSION['name2classFunction'][$tagName])){
+            return ['ok'=>FALSE,'msg'=>'Upload form expired, please reload the page'];
+        }
+        foreach((array)($_FILES[$tagName]['error']??[]) as $errorCode){
+            if (intval($errorCode)!==UPLOAD_ERR_OK){
+                return ['ok'=>FALSE,'msg'=>$this->oc['SourcePot\Datapool\Foundation\Element']->fileErrorCode2str($errorCode)];
+            }
+        }
+        return ['ok'=>TRUE,'msg'=>''];
+    }
+
     private function getPostSupperGlobal():array
     {
         $post=$_POST;
@@ -69,8 +85,9 @@ class Container{
             }
         } else if (!empty($_FILES)){
             $tagName=key($_FILES);
-            // file upload widget request processing
-            if (isset($_SESSION['name2classFunction'][$tagName])){
+            // file upload widget request processing, the answer tells fileupload.js whether the upload was accepted
+            $jsAnswer['upload']=$this->uploadError($tagName);
+            if ($jsAnswer['upload']['ok'] && isset($_SESSION['name2classFunction'][$tagName])){
                 $callingClass=$_SESSION['name2classFunction'][$tagName]['callingClass'];
                 $callingFunction=$_SESSION['name2classFunction'][$tagName]['callingFunction'];
                 $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing($callingClass,$callingFunction);
@@ -86,6 +103,9 @@ class Container{
                     }
                 }
             }
+        } else if (intval($_SERVER['CONTENT_LENGTH']??0)>0 && str_starts_with(strval($_SERVER['CONTENT_TYPE']??''),'multipart/form-data')){
+            // PHP drops $_POST and $_FILES completely if the request exceeds post_max_size
+            $jsAnswer['upload']=['ok'=>FALSE,'msg'=>'The file exceeds the server limit (post_max_size = '.ini_get('post_max_size').')'];
         } else {
             // invalid request
         }

@@ -87,7 +87,7 @@ class Element{
         'canvas'=>['height'=>FALSE,'width'=>FALSE],
         'object'=>['data'=>TRUE,'type'=>TRUE,'crossorigin'=>FALSE,'controls'=>FALSE,'height'=>FALSE,'width'=>FALSE,'autoplay'=>FALSE],
         'embed'=>['src'=>TRUE,'height'=>FALSE,'width'=>FALSE,'type'=>FALSE],
-        'iframe'=>['src'=>TRUE,'height'=>FALSE,'width'=>FALSE],
+        'iframe'=>['src'=>FALSE,'srcdoc'=>FALSE,'sandbox'=>FALSE,'height'=>FALSE,'width'=>FALSE],
         'img'=>['src'=>TRUE,'alt'=>FALSE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE,'orgheight'=>FALSE,'orgwidth'=>FALSE,'loading'=>FALSE],
         'link'=>['rel'=>FALSE,'href'=>TRUE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE],
         'picture'=>['src'=>TRUE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE],

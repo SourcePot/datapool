@@ -242,6 +242,21 @@ class XLStools{
         return $entry;
     }
     
+    /**
+    * @return array [class, method] of the spreadsheet iterator stored in the entry's Params|File.
+    * Entries created before CSVtools was replaced by XLStools still refer to CSVtools→csvIterator(), which no longer exists:
+    * for those and for any other missing class or method XLStools→iterator() is returned.
+    */
+    public function getIteratorClassMethod(array $entry):array
+    {
+        $class=strval($entry['Params']['File']['SpreadsheetIteratorClass']??'');
+        $method=strval($entry['Params']['File']['SpreadsheetIteratorMethod']??'');
+        if (empty($this->oc[$class]) || !method_exists($this->oc[$class],$method)){
+            return [__CLASS__,'iterator'];
+        }
+        return [$class,$method];
+    }
+
     public function iterator(array|string $selector,string|int $worksheetName=0,int $rows2load=-1):\Generator
     {
         $spreadsheetArr=$this->getSpreadsheetReaderWorksheets($selector,$worksheetName);
