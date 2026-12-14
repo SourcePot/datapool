@@ -17,6 +17,8 @@ class MediaTools{
     private const ICON_DEFAULT_SIZE=70;
     private const TMP_FILE_PERMISSIONS=0774;
     private const MD_STYLECLASS_TAGS=['h1','h2','h3','code','ul','ol','li','b','i','p'];
+    // style classes set by ExifTools::addOrientation() and the EXIF orientation they stand for
+    private const STYLE_CLASS_ORIENTATION=['rotate0'=>1,'rotate0 flippedY'=>2,'rotate180'=>3,'rotate180 flippedY'=>4,'rotate90 flippedX'=>5,'rotate90'=>6,'rotate270 flippedX'=>7,'rotate270'=>8];
     
     public function __construct(array $oc)
     {
@@ -50,7 +52,7 @@ class MediaTools{
                 $arr['settings']['style']['max-height']=intval(trim($styleArr['max-height'],'px%'))-40;
             }
         }
-        $isSmallPreview=(!empty($arr['settings']['style']['max-width']) || !empty($arr['settings']['style']['max-width']) || !empty($arr['settings']['style']['maxDim']));
+        $isSmallPreview=(!empty($arr['settings']['style']['max-width']) || !empty($arr['settings']['style']['max-height']));
         // create preview based on 'MIME-Type'
         if (!isset($arr['selector']['Params']['TmpFile']['MIME-Type'])){
             $arr['html']='';
@@ -60,33 +62,29 @@ class MediaTools{
             $imageHtml=$this->getImage($arr);
             // add wrapper div
             $wrapperStyleTemplate=['overflow'=>'hidden','cursor'=>'pointer'];
-            $arr['wrapper']['style']=(isset($arr['wrapper']['style']))?$arr['wrapper']['style']:[];
             $imageArr=['tag'=>'div','element-content'=>$imageHtml,'keep-element-content'=>TRUE,'title'=>$arr['selector']['Name'],'class'=>'preview','source'=>$arr['selector']['Source'],'entry-id'=>$arr['selector']['EntryId']];
             $imageArr['id']='img-'.md5($arr['selector']['EntryId']);
-            $imageArr['source']=$arr['selector']['Source'];
-            $imageArr['entry-id']=$arr['selector']['EntryId'];
             if (isset($arr['containerId'])){$imageArr['id'].='-'.$arr['containerId'];}
-            $imageArr['style']=array_merge($wrapperStyleTemplate,$arr['wrapper']['style']);
+            $imageArr['style']=array_merge($wrapperStyleTemplate,$arr['wrapper']['style']??[]);
             $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element($imageArr);
         } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'application/json')===0){
             $json=$this->oc['SourcePot\Datapool\Root']->file_get_contents_utf8($arr['selector']['Params']['TmpFile']['Source']);
             $json=json_decode($json,TRUE,512,JSON_INVALID_UTF8_IGNORE);
             $matrix=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($json,\SourcePot\Datapool\Root::ONEDIMSEPARATOR,$isSmallPreview);
             $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'hideHeader'=>TRUE,'hideKeys'=>TRUE,'caption'=>$arr['selector']['Name'],'keep-element-content'=>TRUE,'style'=>['clear'=>'both'],'class'=>'matrix']);
+        } else if (!empty($arr['selector']['Params']['Email']) && $this->isHtmlFile($arr['selector'])){
+            // html of a received email: present the html (the spreadsheet reader would detect it as a table)
+            $arr=$this->getSandboxedHtml($arr);
         } else if (isset($arr['selector']['Params']['File']['SpreadsheetIteratorClass'])){
             $arr=$this->getSpreadsheet($arr,$isSmallPreview);
         } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'application/zip')===0){
             $arr=$this->getArchive($arr,$isSmallPreview);
         } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'text/')===0 && $arr['selector']['Params']['TmpFile']['Extension']==='md'){
             $arr=$this->getMarkdown($arr);
-        } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'audio/')===0 && empty($arr['selector']['Params']['Email'])){
+        } else if ((mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'audio/')===0 || mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'video/')===0) && empty($arr['selector']['Params']['Email'])){
             $arr=$this->getVideoAudio($arr);
-        } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'video/')===0 && empty($arr['selector']['Params']['Email'])){
-            $arr=$this->getVideoAudio($arr);
-        } else if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'text/')===0 && empty($arr['selector']['Params']['Email'])){
-            $arr=$this->getObj($arr,TRUE);
         } else {
-            $arr=$this->getObj($arr,FALSE);
+            $arr=$this->getObj($arr);
         }
         return $arr;
     }
@@ -100,11 +98,7 @@ class MediaTools{
         $fontSize=round(intval($arr['maxDim'])*0.25);
         $arr=$this->addTmpFile($arr);
         // get text
-        if (empty($arr['selector']['Name'])){
-            $text='?';
-        } else {
-            $text=substr($arr['selector']['Name']?:$arr['selector']['Folder']?:$arr['selector']['Group'],0,7)?:'?';
-        }
+        $text=empty($arr['selector']['Name'])?'?':substr($arr['selector']['Name'],0,7);
         // add content: text, image
         if (mb_strpos($arr['selector']['Params']['TmpFile']['MIME-Type'],'image')===0){
             $arr['returnImgFileOnly']=TRUE;
@@ -146,7 +140,8 @@ class MediaTools{
         if (!empty($arr['setting']['Show userAbstract'])){$arr['selector'][':::userAbstract']=TRUE;}
         if (!empty($arr['setting']['Show getPreview'])){$arr['selector'][':::getPreview']=TRUE;}
         $arrElements=['arr'=>$arr,'elements'=>[]];
-        $flatEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($arr['selector']);
+        // settings entries are not presented
+        $flatEntry=(mb_strpos($arr['selector']['Source']??'','settings')===0)?[]:$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($arr['selector']);
         foreach($flatEntry as $flatEntryKey=>$flatEntryValue){
             $flatEntryKey=str_replace(\SourcePot\Datapool\Root::ONEDIMSEPARATOR,'|',$flatEntryKey);
             $arrElements=$this->addElementFromKeySettingValue($arrElements,$flatEntryKey,$flatEntryValue);
@@ -174,7 +169,6 @@ class MediaTools{
     {
         // comments are excluded due to varying keys
         if (mb_strpos($key,'Content|Comments')===0){return $arrElements;}
-        if (mb_strpos($arrElements['arr']['selector']['Source'],'settings')===0){return $arrElements;}
         // if setting key does not exist yet add the standard key-value
         if (!isset($arrElements['arr']['setting']['Key tags'][$key])){
             $arrElements['arr']['settingNeedsUpdate']=TRUE;
@@ -196,23 +190,19 @@ class MediaTools{
         $presentationIndex=$arrElements['arr']['setting']['Key tags'][$key]['presentation-index'];
         $arrElements['elements'][$presentationIndex]=$arrElements['arr']['setting']['Key tags'][$key];
         $arrElements['elements'][$presentationIndex]['entryKey']=$key;
-        if (isset($arrElements['arr']['setting']['Key tags'][$key])){
-            if (mb_strpos($key,':::')===0){
-                $widgetArr=$arrElements['arr'];
-                if (strcmp($key,':::userAbstract')===0){
-                    $widgetArr['wrapResult']=['tag'=>'div','style'=>['float'=>'left','clear'=>'both','width'=>'100%','color'=>'#000','background-color'=>'#fff8']];
-                    $widgetArr['selector']=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$arrElements['arr']['selector']['Owner']];
-                    $arrElements['elements'][$presentationIndex]['html']=$this->oc['SourcePot\Datapool\Foundation\User']->userAbtract($widgetArr,2);
-                } else if (strcmp($key,':::getPreview')===0){
-                    $widgetArr['returnHtmlOnly']=TRUE;
-                    $widgetArr=array_merge($widgetArr,$arrElements['arr']['setting']['Key tags'][$key]);
-                    $arrElements['elements'][$presentationIndex]['html']=$this->getPreview($widgetArr);
-                }
-            } else {
-                $arrElements['elements'][$presentationIndex]['element']['element-content']=strval($value);
+        if (mb_strpos($key,':::')===0){
+            $widgetArr=$arrElements['arr'];
+            if (strcmp($key,':::userAbstract')===0){
+                $widgetArr['wrapResult']=['tag'=>'div','style'=>['float'=>'left','clear'=>'both','width'=>'100%','color'=>'#000','background-color'=>'#fff8']];
+                $widgetArr['selector']=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$arrElements['arr']['selector']['Owner']];
+                $arrElements['elements'][$presentationIndex]['html']=$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract($widgetArr,2);
+            } else if (strcmp($key,':::getPreview')===0){
+                $widgetArr['returnHtmlOnly']=TRUE;
+                $widgetArr=array_merge($widgetArr,$arrElements['arr']['setting']['Key tags'][$key]);
+                $arrElements['elements'][$presentationIndex]['html']=$this->getPreview($widgetArr);
             }
         } else {
-            $arrElements['elements'][$presentationIndex]['html']='<p>Unkown key "'.$key.'" used in "'.__FUNCTION__.'"</p>';
+            $arrElements['elements'][$presentationIndex]['element']['element-content']=strval($value);
         }
         return $arrElements;
     }
@@ -269,15 +259,10 @@ class MediaTools{
     {
         $arr['settings']['style']=$arr['settings']['style']??[];
         $arr['settings']['style']=array_merge(['overflow'=>'auto'],$arr['settings']['style']);
-        $iteratorClass=$arr['selector']['Params']['File']['SpreadsheetIteratorClass'];
-        $iteratorMethod=$arr['selector']['Params']['File']['SpreadsheetIteratorMethod'];
-        if (empty($this->oc[$iteratorClass])){
-            $arr['html']='Missing '.$iteratorClass.'&rarr;'.$iteratorMethod.'()';
-            return $arr;
-        }
-        $worksheets=$arr['selector']['Params']['File']['SpreadsheetByWorksheet']??[0=>$arr['selector']['Params']['File']['Spreadsheet']]??[];
+        [$iteratorClass,$iteratorMethod]=$this->oc['SourcePot\Datapool\Tools\XLStools']->getIteratorClassMethod($arr['selector']);
+        $worksheetNames=array_keys($arr['selector']['Params']['File']['SpreadsheetByWorksheet']??[0=>[]]);
         $spreadsheetsHtml='';
-        foreach($worksheets as $worksheetName=>$worksheetSample){
+        foreach($worksheetNames as $worksheetName){
             $matrixIndex=0;
             $matrixces=$matrixRowCount=[];
             $lastKeys=[];
@@ -348,20 +333,55 @@ class MediaTools{
             $mediaArr['element-content']='Cant play '.$mediaArr['type'];
             $arr['html']=$this->oc['SourcePot\Datapool\Foundation\Element']->element($mediaArr);
         } else {
-            $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>'Sorry, file '.($arr['Params']['TmpFile']['Name']??'').' could not be copied into the presentation folder.']);
+            $arr['html'].=$this->tmpFileMissingHtml($arr);
         }
         return $arr;
     }
 
-    private function getObj(array $arr, bool $sanitize=FALSE):array
+    private function tmpFileMissingHtml(array $arr):string
+    {
+        $fileName=$arr['selector']['Params']['File']['Name']??$arr['selector']['Params']['TmpFile']['Name']??'';
+        return $this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>'Sorry, file '.$fileName.' could not be copied into the presentation folder.']);
+    }
+
+    private function isHtmlFile(array $entry):bool
+    {
+        $extension=strtolower($entry['Params']['File']['Extension']??'');
+        return $extension==='html' || $extension==='htm' || stripos($entry['Params']['File']['MIME-Type']??'','html')!==FALSE;
+    }
+
+    /**
+    * Presents the html of the tmp file in a sandboxed iframe: scripts are not executed and the html has no access to the web app.
+    * The page's Content-Security-Policy also applies inside the iframe, i.e. external images and <style> elements are blocked, inline styles work.
+    */
+    private function getSandboxedHtml(array $arr):array
+    {
+        $arr['html']=$arr['html']??'';
+        $tmpFile=$arr['selector']['Params']['TmpFile']['Source']??'';
+        if (!is_file($tmpFile)){
+            $arr['html'].=$this->tmpFileMissingHtml($arr);
+            return $arr;
+        }
+        $iframeArr=['tag'=>'iframe','element-content'=>'','sandbox'=>'','class'=>$arr['class']??'','style'=>$arr['settings']['style']??['width'=>'100%','min-height'=>'50vh','border'=>'none','background-color'=>'#fff']];
+        $iframeArr['srcdoc']=$this->oc['SourcePot\Datapool\Root']->file_get_contents_utf8($tmpFile);
+        $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element($iframeArr);
+        return $arr;
+    }
+
+    /**
+    * Presents the tmp file with an object tag. Files a browser could run scripts in (html, xml, svg, php, ...) are never served
+    * from the public tmp dir with their own extension (see Filespace::safePublicExtension), html and xml are shown in a sandboxed iframe.
+    */
+    private function getObj(array $arr):array
     {
         $arr['html']=$arr['html']??'';
         if (is_file($arr['selector']['Params']['TmpFile']['Source'])){
-            if ($sanitize){
-                $content=htmlentities(file_get_contents($arr['selector']['Params']['TmpFile']['Source']));
-                file_put_contents($arr['selector']['Params']['TmpFile']['Source'],$content);
+            // HTML and XML files are not served with their extension (see Filespace::safePublicExtension), 
+            // they are shown in a sandboxed iframe: no scripts, no access to the web app
+            $mimeTypes=($arr['selector']['Params']['File']['MIME-Type']??'').' '.($arr['selector']['Params']['TmpFile']['MIME-Type']??'');
+            if (($arr['selector']['Params']['TmpFile']['Extension']??'')==='bin' && preg_match('/html|xml/i',$mimeTypes)){
+                return $this->getSandboxedHtml($arr);
             }
-            //
             $objArr=$arr;
             $objArr['tag']='object';
             $objArr['data']=$this->oc['SourcePot\Datapool\Foundation\Filespace']->abs2rel($arr['selector']['Params']['TmpFile']['Source']);
@@ -371,7 +391,7 @@ class MediaTools{
             $objArr['keep-element-content']=TRUE;
             $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element($objArr);
         } else {
-            $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>'Sorry, file '.($arr['Params']['TmpFile']['Name']??'').' could not be copied into the presentation folder.']);
+            $arr['html'].=$this->tmpFileMissingHtml($arr);
         }
         return $arr;
     }
@@ -414,7 +434,7 @@ class MediaTools{
             'sourceFile'=>$entry['Params']['TmpFile']['Source'],
             'targetFile'=>$arr['targetFile'],
             'fileType'=>$tmpArr['mime'],
-            'absSinRot'=>abs(sin(deg2rad($arr['settings']['style']['deg'])))??0,
+            'absSinRot'=>abs(sin(deg2rad($arr['settings']['style']['deg']))),
             'scaler'=>1,
             'orgWidth'=>$tmpArr[0],
             'orgHeight'=>$tmpArr[1],
@@ -434,16 +454,14 @@ class MediaTools{
             } else if (mb_strpos($imgPropArr['fileType'],'/gif')!==FALSE){
                 $orgImage=imagecreatefromgif($imgPropArr['sourceFile']);
             } else if (mb_strpos($imgPropArr['fileType'],'/bmp')!==FALSE){
-                $orgImage=imagecreatefromwbmp($imgPropArr['sourceFile']);
+                $orgImage=imagecreatefrombmp($imgPropArr['sourceFile']);
             } else if (mb_strpos($imgPropArr['fileType'],'/webp')!==FALSE){
-                if (method_exists('\\','imagecreatefromwebp')){
-                    $orgImage=\imagecreatefromwebp($imgPropArr['sourceFile']);
+                if (function_exists('imagecreatefromwebp')){
+                    $orgImage=imagecreatefromwebp($imgPropArr['sourceFile']);
                 } else {
-                    return 'Can\'t process webp-image, method imagecreatefromwebp() does not exist....';
+                    return 'Can\'t process webp-image, function imagecreatefromwebp() does not exist....';
                 }
-            } else if (mb_strpos($imgPropArr['fileType'],'/jpg')!==FALSE){
-                $orgImage=imagecreatefromjpeg($imgPropArr['sourceFile']);
-            } else if (mb_strpos($imgPropArr['fileType'],'/jpeg')!==FALSE){
+            } else if (mb_strpos($imgPropArr['fileType'],'/jpg')!==FALSE || mb_strpos($imgPropArr['fileType'],'/jpeg')!==FALSE){
                 $orgImage=imagecreatefromjpeg($imgPropArr['sourceFile']);
             } else {
                 $string=$this->oc['SourcePot\Datapool\Root']->file_get_contents_utf8($entry['Params']['TmpFile']['Source']);
@@ -460,15 +478,9 @@ class MediaTools{
         if (empty($orgImage)){
             return 'Failed to create image';
         }
-        // get orgininal width, height after rotation
+        // the image is scaled before it is rotated: for a rotation by 90° or 270° the width limit applies to the original height and vice versa
         if ($imgPropArr['absSinRot']>0.5){
-            $tmp=$imgPropArr['max-width'];
-            $imgPropArr['max-width']=$imgPropArr['max-width'];
-            $imgPropArr['max-width']=$tmp;
-            //
-            $tmp=$imgPropArr['min-width'];
-            $imgPropArr['min-width']=$imgPropArr['min-width'];
-            $imgPropArr['min-width']=$tmp;
+            [$imgPropArr['max-width'],$imgPropArr['max-height']]=[$imgPropArr['max-height'],$imgPropArr['max-width']];
         }
         // get minimum scaler if scaling-up if minDim is set
         if ($imgPropArr['orgWidth']<$imgPropArr['minDim']){
@@ -549,36 +561,44 @@ class MediaTools{
         return $html;
     }
         
+    /**
+    * Sets rotation (deg, counter-clockwise as used by imagerotate()) and flip from the image's EXIF orientation.
+    * Without EXIF orientation, the style class is used: the classes set by ExifTools stand for an EXIF orientation,
+    * any other class is read as "rotate<deg clockwise>" plus "flippedX", "flippedY" or "flippedXY".
+    */
     private function stylestyleClass2style(array $arr, string $file=''):array
     {
-        $arr['settings']['style']['deg']=intval(preg_replace('/[^0-9]/','',$arr['styleClass']));
-        // get exif
+        $styleClass=trim(strval($arr['styleClass']??''));
         $exif=$this->addExif2entry([],$file)['exif']??[];
-        $exif['Orientation']=$exif['Orientation']??1;
-        // rotation
-        if ($exif['Orientation']===1 || $exif['Orientation']===2){
-            $arr['settings']['style']['deg']=0;
-        } else if ($exif['Orientation']===8 || $exif['Orientation']===7){
-            $arr['settings']['style']['deg']=90;
-        } else if ($exif['Orientation']===3 || $exif['Orientation']===4){
-            $arr['settings']['style']['deg']=180;
-        } else if ($exif['Orientation']===6 || $exif['Orientation']===5){
-            $arr['settings']['style']['deg']=270;
+        $orientation=$exif['Orientation']??self::STYLE_CLASS_ORIENTATION[$styleClass]??NULL;
+        $arr['settings']['style']['deg']=0;
+        unset($arr['settings']['style']['flip']);
+        if ($orientation!==NULL){
+            // rotation
+            if ($orientation===8 || $orientation===7){
+                $arr['settings']['style']['deg']=90;
+            } else if ($orientation===3 || $orientation===4){
+                $arr['settings']['style']['deg']=180;
+            } else if ($orientation===6 || $orientation===5){
+                $arr['settings']['style']['deg']=270;
+            }
+            // mirrored
+            if ($orientation===2 || $orientation===4){
+                $arr['settings']['style']['flip']=IMG_FLIP_HORIZONTAL;
+            } else if ($orientation===7 || $orientation===5){
+                $arr['settings']['style']['flip']=IMG_FLIP_VERTICAL;
+            }
+        } else {
+            preg_match('/rotate(\d+)/',$styleClass,$match);
+            $arr['settings']['style']['deg']=(360-intval($match[1]??0)%360)%360;
+            if (strpos($styleClass,'flippedXY')!==FALSE){
+                $arr['settings']['style']['flip']=IMG_FLIP_BOTH;
+            } else if (strpos($styleClass,'flippedX')!==FALSE){
+                $arr['settings']['style']['flip']=IMG_FLIP_HORIZONTAL;
+            } else if (strpos($styleClass,'flippedY')!==FALSE){
+                $arr['settings']['style']['flip']=IMG_FLIP_VERTICAL;
+            }
         }
-        // mirrored
-        if ($exif['Orientation']===2 || $exif['Orientation']===4){
-            $arr['styleClass']='flippedX';
-        } else if ($exif['Orientation']===7 || $exif['Orientation']===5){
-            $arr['styleClass']='flippedY';
-        }
-        // get if flipped
-        if (strpos($arr['styleClass'],'flippedX')!==FALSE){
-            $arr['settings']['style']['flip']=IMG_FLIP_HORIZONTAL;
-        } else if (strpos($arr['styleClass'],'flippedY')!==FALSE){
-            $arr['settings']['style']['flip']=IMG_FLIP_VERTICAL;
-        } else if (strpos($arr['styleClass'],'flippedXY')!==FALSE){
-            $arr['settings']['style']['flip']=IMG_FLIP_BOTH;
-        } 
         return $arr;
     }
 
@@ -631,17 +651,19 @@ class MediaTools{
                 $arr['selector']['Params']['TmpFile']['MIME-Type']='application/octet-stream';
             }
         } else if(isset($arr['selector']['Content']['Html'])){
-            $tmpFile=$tmpDir.$tmpFileName.'.html';
+            // never serve html from the public tmp dir, it is shown in a sandboxed iframe by getObj()
+            $tmpExtension=$this->oc['SourcePot\Datapool\Foundation\Filespace']->safePublicExtension('html');
+            $tmpFile=$tmpDir.$tmpFileName.'.'.$tmpExtension;
             file_put_contents($tmpFile,$arr['selector']['Content']['Html']);
             chmod($tmpFile,self::TMP_FILE_PERMISSIONS);
-            $arr['selector']['Params']['TmpFile']['Extension']='html';
+            $arr['selector']['Params']['TmpFile']['Extension']=$tmpExtension;
             $arr['selector']['Params']['TmpFile']['MIME-Type']='application/xhtml+xml';
         } else if(isset($arr['selector']['Content']['Plain'])){
             $tmpFile=$tmpDir.$tmpFileName.'.txt';
             file_put_contents($tmpFile,$arr['selector']['Content']['Plain']);
             chmod($tmpFile,self::TMP_FILE_PERMISSIONS);
-            $arr['selector']['Params']['File']['Extension']='txt';
-            $arr['selector']['Params']['File']['MIME-Type']='text/plain';
+            $arr['selector']['Params']['TmpFile']['Extension']='txt';
+            $arr['selector']['Params']['TmpFile']['MIME-Type']='text/plain';
         } else {
             return $arr;
         }

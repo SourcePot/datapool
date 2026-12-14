@@ -13,6 +13,10 @@ namespace SourcePot\Datapool\Foundation;
 class Element{
     
     private $oc=[];
+    private $charset=NULL;
+
+    // tags which need the page nonce to pass the Content-Security-Policy
+    private const NONCE_TAGS=['script','style','object','embed','link','img','video','iframe'];
     
     const TRANSLATE=[
         'p'=>'element-content|title',
@@ -40,8 +44,8 @@ class Element{
             'popover'=>FALSE,'role'=>FALSE,'slot'=>FALSE,'spellcheck'=>FALSE,'style'=>FALSE,'tabindex'=>FALSE,'title'=>FALSE,
             'virtualkeyboardpolicy'=>FALSE,
             'stroke'=>FALSE,'stroke-dasharray'=>FALSE,'stroke-width'=>FALSE,'stroke-linecap'=>FALSE,'fill'=>FALSE,'fill-opacity'=>FALSE,
-            'font'=>FALSE,'clip-path'=>FALSE,'viewBox'=>FALSE,'version'=>FALSE,'xmlns'=>FALSE,'integrity'=>FALSE,'nonce'=>FALSE,
-            'data-value'=>FALSE,'data-timestamp'=>FALSE,'data-label'=>FALSE,'data-lat'=>FALSE,'data-lon'=>FALSE,'data-datetime'=>False,'data-location'=>False,
+            'font'=>FALSE,'clip-path'=>FALSE,'viewBox'=>FALSE,'version'=>FALSE,'xmlns'=>FALSE,'integrity'=>FALSE,
+            'data-value'=>FALSE,'data-timestamp'=>FALSE,'data-label'=>FALSE,'data-lat'=>FALSE,'data-lon'=>FALSE,'data-datetime'=>FALSE,'data-location'=>FALSE,
         ],
         // Table
         'table'=>[],
@@ -54,7 +58,7 @@ class Element{
         'button'=>['name'=>TRUE],
         'datalist'=>['name'=>TRUE],
         'fieldset'=>['name'=>TRUE],
-        'form'=>['action'=>FALSE,'accept-charset'=>FALSE,'autocomplete'=>FALSE,'enctype'=>'multipart/form-data',''=>FALSE,'method'=>'post','name'=>FALSE,'novalidate'=>FALSE,'rel'=>FALSE,'target'=>FALSE],
+        'form'=>['action'=>FALSE,'accept-charset'=>FALSE,'autocomplete'=>FALSE,'enctype'=>'multipart/form-data','method'=>'post','name'=>FALSE,'novalidate'=>FALSE,'rel'=>FALSE,'target'=>FALSE],
         'input'=>['type'=>TRUE,'value'=>FALSE,'accept'=>FALSE,'name'=>TRUE,'disabled'=>FALSE,'required'=>FALSE,'multiple'=>FALSE,'checked'=>FALSE,'min'=>FALSE,'max'=>FALSE,'minlength'=>FALSE,'maxlength'=>FALSE,'placeholder'=>FALSE],
         'label'=>['for'=>TRUE],
         'legend'=>['name'=>TRUE],
@@ -87,7 +91,7 @@ class Element{
         'canvas'=>['height'=>FALSE,'width'=>FALSE],
         'object'=>['data'=>TRUE,'type'=>TRUE,'crossorigin'=>FALSE,'controls'=>FALSE,'height'=>FALSE,'width'=>FALSE,'autoplay'=>FALSE],
         'embed'=>['src'=>TRUE,'height'=>FALSE,'width'=>FALSE,'type'=>FALSE],
-        'iframe'=>['src'=>TRUE,'height'=>FALSE,'width'=>FALSE],
+        'iframe'=>['src'=>FALSE,'srcdoc'=>FALSE,'sandbox'=>FALSE,'height'=>FALSE,'width'=>FALSE],
         'img'=>['src'=>TRUE,'alt'=>FALSE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE,'orgheight'=>FALSE,'orgwidth'=>FALSE,'loading'=>FALSE],
         'link'=>['rel'=>FALSE,'href'=>TRUE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE],
         'picture'=>['src'=>TRUE,'crossorigin'=>FALSE,'height'=>FALSE,'width'=>FALSE],
@@ -108,7 +112,7 @@ class Element{
         'defs'=>[],
     ];
     
-    const SECIAL_ATTR=[
+    const SPECIAL_ATTR=[
         'function'=>FALSE,'method'=>FALSE,'target'=>FALSE,'trigger-id'=>FALSE,'container-id'=>FALSE,'dynamic-style-id'=>FALSE,'excontainer'=>FALSE,'cell'=>FALSE,
         'row'=>FALSE,'source'=>FALSE,'entry-id'=>FALSE,'index'=>FALSE,'js-status'=>FALSE,'monitor-interval'=>FALSE,
     ];
@@ -124,7 +128,7 @@ class Element{
         $this->oc=$oc;
     }
 
-    Public function loadOc(array $oc):void
+    public function loadOc(array $oc):void
     {
         $this->oc=$oc;
     }
@@ -146,7 +150,7 @@ class Element{
             $arr['tag']='p';
             $arr['element-content']='ERROR "tag"-attribute missing';
             $arr['style']['background-color']='#f00';
-        } else if ($arr['tag']==='script' || $arr['tag']==='style' || $arr['tag']==='object' || $arr['tag']==='embed' || $arr['tag']==='link' || $arr['tag']==='img' || $arr['tag']==='video' || $arr['tag']==='iframe' || !empty($arr['style'])){
+        } else if (in_array($arr['tag'],self::NONCE_TAGS,TRUE) || !empty($arr['style'])){
             $arr['nonce']=$this->oc['SourcePot\Datapool\Root']->getNonce(FALSE);
         }
         if (isset(self::DEF[$arr['tag']])){
@@ -155,7 +159,7 @@ class Element{
             } else if (($arr['type']??'')==='date'){
                 $arr['value']=substr($arr['value']??'',0,10);
             }
-            $def=array_merge(self::DEF[''],self::DEF[$arr['tag']],self::SECIAL_ATTR);
+            $def=array_merge(self::DEF[''],self::DEF[$arr['tag']],self::SPECIAL_ATTR);
             $nameRequired=(!empty($def['name']));
             $elementArr=['tag'=>$arr['tag'],'attr'=>[],'sessionArr'=>['type'=>'']];
             foreach($def as $attrName=>$attrCntr){
@@ -220,19 +224,7 @@ class Element{
     {
         if (strcmp($attrName,'name')===0 && !empty($arr['multiple'])){$attrValue.='[]';}
         if (is_array($attrValue)){
-            $newAttrValue='';
-            foreach($attrValue as $key=>$value){
-                $key=strval($key);
-                if (mb_strpos($key,'height')!==FALSE || mb_strpos($key,'width')!==FALSE || mb_strpos($key,'size')!==FALSE || mb_strpos($key,'top')!==FALSE || mb_strpos($key,'left')!==FALSE || mb_strpos($key,'bottom')!==FALSE || mb_strpos($key,'right')!==FALSE){
-                    if (is_numeric($value)){
-                        $value=strval($value).'px';
-                    } else {
-                        $value=strval($value);
-                    }
-                }
-                $newAttrValue.=$key.':'.$value.';';
-            }
-            $attrValue=$newAttrValue;
+            $attrValue=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2style($attrValue);
         }
         if ($attrValue===TRUE){
             $string=$this->escapeAttrName($attrName);
@@ -275,7 +267,6 @@ class Element{
     private function elementArr2html(array $arr,array $elementArr):string
     {
         if (isset($arr['element-content'])){
-            $arr['element-content']=strval($arr['element-content']);
             if (empty($arr['keep-element-content'])){
                 $arr['element-content']=htmlspecialchars($arr['element-content'], ENT_QUOTES, 'UTF-8');
             }
@@ -288,26 +279,33 @@ class Element{
 
     private function elementArr2htmlAddCover(array $arr,array $elementArr):string
     {
-        unset($arr['hasCover']);
-        $elementArrStyle=$this->oc['SourcePot\Datapool\Tools\MiscTools']->attr2value($elementArr['attr']['style']??'');
-        $elementArrStyle=$this->oc['SourcePot\Datapool\Tools\MiscTools']->style2arr($elementArrStyle);
-        $coverPArr=array('tag'=>'p','class'=>'cover','id'=>'cover-'.$arr['id'],'style'=>[],'element-content'=>'Sure?');
-        $coverDivArr=array('tag'=>'div','class'=>'cover-wrapper','id'=>'cover-wrapper','style'=>[],'keep-element-content'=>TRUE);
-        // move selected $elementArr styles to the top div
-        foreach($elementArrStyle as $styleKey=>$styleValue){
-            if (stripos($styleKey,'float')===FALSE && stripos($styleKey,'clear')===FALSE && stripos($styleKey,'margin')===FALSE && stripos($styleKey,'padding')===FALSE && stripos($styleKey,'position')===FALSE && stripos($styleKey,'display')===FALSE){continue;}
-            $coverDivArr['style'][$styleKey]=$styleValue;
-            unset($elementArrStyle[$styleKey]);
+        // work on the unescaped attribute values, the escaped ones in $elementArr['attr'] must not be escaped twice
+        $style=$elementArr['sessionArr']['style']??[];
+        $style=(is_array($style))?$style:$this->oc['SourcePot\Datapool\Tools\MiscTools']->style2arr(strval($style));
+        $coverDivArr=['tag'=>'div','class'=>'cover-wrapper','keep-element-content'=>TRUE];
+        // move the layout styles to the wrapper
+        $wrapperStyle=[];
+        foreach($style as $styleKey=>$styleValue){
+            if (preg_match('/float|clear|margin|padding|position|display/i',strval($styleKey))){
+                $wrapperStyle[$styleKey]=$styleValue;
+                unset($style[$styleKey]);
+            }
         }
-        $elementArr['attr']['style']='style="'.$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2style($elementArrStyle).'"';
-        // create cover
-        $coverDivArr['title']=(isset($elementArr['attr']['title']))?($this->oc['SourcePot\Datapool\Tools\MiscTools']->attr2value($elementArr['attr']['title'])):'Safety cover..';
+        if ($wrapperStyle){$coverDivArr['style']=$wrapperStyle;}
+        if ($style){
+            $elementArr['attr']['style']=$this->attr2string($arr,'style',$style);
+        } else {
+            unset($elementArr['attr']['style']);
+        }
+        $coverPArr=['tag'=>'p','class'=>'cover','element-content'=>'Sure?'];
+        if (!empty($arr['id'])){$coverPArr['id']='cover-'.$arr['id'];}
+        $coverDivArr['title']=$elementArr['sessionArr']['title']??'Safety cover..';
         $coverDivArr['element-content']=$this->elementArr2html($arr,$elementArr).$this->element($coverPArr);
         return $this->element($coverDivArr);
     }
 
     /**
-     * This method returns the processing results from  $_POST and $_FILES. It returns an array containing old values, new values, files and commmands.
+     * This method returns the processing results from  $_POST and $_FILES. It returns an array containing old values, new values, files and commands.
      *
      */
     public function formProcessing(string $callingClass,string $callingFunction):array
@@ -330,7 +328,6 @@ class Element{
                         array_unshift($keys,'cmd');
                         // copy COPY2SESSION
                         $result=$this->def2arr($arr,self::COPY2SESSION,$result);
-                        //$result['selector']=(isset($arr['selector']))?$arr['selector']:$result['selector'];
                     } else {
                         $filter=(empty($arr['filter']))?(\FILTER_DEFAULT):intval($arr['filter']);
                         $newValue=filter_input(INPUT_POST,$name,$filter);
@@ -349,7 +346,7 @@ class Element{
                 if (isset($_FILES[$name])){
                     // process $_FILES
                     foreach($_FILES[$name] as $fileKey=>$fileArr){
-                        if (!is_array($fileArr)){$fileArr=array($fileArr);}
+                        if (!is_array($fileArr)){$fileArr=[$fileArr];}
                         foreach($fileArr as $fileIndex=>$fileValue){
                             $keysA=$arr['key'];
                             array_unshift($keysA,'files');
@@ -374,7 +371,8 @@ class Element{
         return $result;
     }
     
-    private function arrKeys2arr($keys,$value){
+    private function arrKeys2arr(array $keys,mixed $value):mixed
+    {
         $arr=$value;
         while(count($keys)>0){
             $subKey=array_pop($keys);
@@ -407,9 +405,8 @@ class Element{
     
     private function escapeAttrValue($attrValue):string
     {
-        $pageSettings=$this->oc['SourcePot\Datapool\Foundation\Backbone']->getSettings();
-        $attrValue=htmlspecialchars(strval($attrValue),ENT_QUOTES|ENT_SUBSTITUTE|ENT_HTML401,$pageSettings['charset'],TRUE);
-        return $attrValue;
+        $this->charset??=$this->oc['SourcePot\Datapool\Foundation\Backbone']->getSettings('charset');
+        return htmlspecialchars(strval($attrValue),ENT_QUOTES|ENT_SUBSTITUTE|ENT_HTML401,$this->charset);
     }
 
     public function addclass2simpleTags(string $html,array $tags,string $styleClass):string

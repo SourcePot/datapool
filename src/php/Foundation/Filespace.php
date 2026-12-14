@@ -354,13 +354,30 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
     * Extensions the web server might execute or interpret as server-side code.
     * Files with these extensions must never be written to the public tmp dir.
     */
-    private const UNSAFE_PUBLIC_EXTENSIONS='/^(php\d*|phtml|pht|phar|phps|pgif|inc|shtml?|stm|cgi|pl|py|pyc|rb|sh|bash|asp|aspx|ascx|ashx|asmx|cer|jsp|jspx|jsf|cfm|cfc|htaccess|htpasswd|ini|user|svgz?)$/';
+    private const UNSAFE_PUBLIC_EXTENSIONS='/^(php\d*|phtml|pht|phar|phps|pgif|inc|shtml?|stm|cgi|pl|py|pyc|rb|sh|bash|asp|aspx|ascx|ashx|asmx|cer|jsp|jspx|jsf|cfm|cfc|htaccess|htpasswd|ini|user|svgz?|html?|xhtml?|xht|mht|mhtml|xml|xsl|xslt)$/';
 
     /**
     * Returns an extension that is safe for a file in the publicly served tmp dir.
     * Anything that is not short and alphanumeric, or that the web server might execute,
-    * is replaced by $fallback. SVG is replaced as well, because it can contain scripts.
+    * is replaced by $fallback. SVG, HTML and XML are replaced as well, because a browser would run their scripts within the web app's origin.
     */
+    /**
+    * Returns a plain file name without any directory part, e.g. for names taken from email attachments.
+    * Control characters and characters not allowed in file names are replaced, the length is limited to 200 bytes.
+    */
+    public function safeFileName(string $fileName,string $fallback='file'):string
+    {
+        $fileName=basename(str_replace('\\','/',$fileName));
+        $fileName=preg_replace('/[\x00-\x1F\x7F<>:"\/\\|?*]/u','_',$fileName)??'';
+        $fileName=trim($fileName,". \t");
+        if (strlen($fileName)>200){
+            $extension=pathinfo($fileName,PATHINFO_EXTENSION);
+            $extension=(strlen($extension)>0 && strlen($extension)<=10)?'.'.$extension:'';
+            $fileName=mb_strcut($fileName,0,200-strlen($extension)).$extension;
+        }
+        return ($fileName==='')?$fallback:$fileName;
+    }
+
     public function safePublicExtension(string $extension,string $fallback='bin'):string
     {
         $extension=strtolower(trim($extension));
@@ -558,6 +575,8 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" failed entry["fileName"] is empty, skipped this entry',$context);             
         } else {
             // save entry['fileContent'] to private tmp dir, e.g. from email
+            // the file name might come from outside (e.g. email attachment), never allow a directory part
+            $entry['fileName']=$this->safeFileName(strval($entry['fileName']));
             $tmpDir=$this->getPrivatTmpDir();
             $entry['Params']['File']['Source']=$context['filename']=$tmpDir.$entry['fileName'];
             $context['bytes']=file_put_contents($entry['Params']['File']['Source'],$entry['fileContent']);

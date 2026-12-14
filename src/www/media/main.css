@@ -23,7 +23,7 @@
     --yellowH:#da3;
     --attentionColor:rgba(255, 48, 48);
     --attentionColorTransparent:#f446;
-    --looggerBg:#444;
+    --loggerBg:#444;
     /** dimensions **/
     --top-nav-height:2.5rem;
     --bottom-nav-height:27px;
@@ -68,7 +68,7 @@ span{
     text-decoration:none;
     color:inherit;
 }
-h1,h2,h3,li,ol,ul,div,p,div,fieldset,calendar-sheet-wrapper,video,img,object,embed,button,svg,input,textarea,select,progress,a.btn,.js-button{
+h1,h2,h3,li,ol,ul,div,p,fieldset,video,img,object,embed,button,svg,input,textarea,select,progress,a.btn{
     float:left;
     clear:both;
 }
@@ -88,7 +88,6 @@ h3,caption{
     font-size:1.25rem;
 }
 object{
-    clear:both;
     margin:10px 0 0 5px;
     overflow: hidden;
     color:var(--color);
@@ -158,7 +157,7 @@ button.reload-btn{
     background: none;
     z-index: 10;
 }
-button,input[type="submit"],input[type="file"],a.btn,a.cookies,a.plot,.js-button{
+button,input[type="submit"],input[type="file"],a.btn,a.cookies,a.plot{
     clear:none;
     background-color:var(--bgColorA);
     color:var(--colorA);   
@@ -168,7 +167,7 @@ button,input[type="submit"],input[type="file"],a.btn,a.cookies,a.plot,.js-button
     padding:0 0.25rem;
     line-height: 1.8rem;
 }
-button:hover,input[type="submit"]:hover,input[type="file"]:hover,a.btn:hover,a.cookies:hover,a.plot:hover,.js-button:hover{
+button:hover,input[type="submit"]:hover,input[type="file"]:hover,a.btn:hover,a.cookies:hover,a.plot:hover{
     cursor:pointer;
     color:var(--bgColor);
     background-color:var(--colorA);   
@@ -356,12 +355,6 @@ meter{
 .blue{
     background-color: var(--blue);
 }
-.attention{
-    background-color: var(--attentionColor);
-}
-.attention-transparent{
-    background-color: var(--attentionColorTransparent);
-}
 /** IMAGE VIEWER **/
 #overlay,#overlay-image,#prev-img-btn,#next-img-btn,#img-index,#overlay-title,#overlay-image-container{
     z-index:100;
@@ -382,7 +375,6 @@ meter{
     max-width:90vw;
     max-height:90vh;
     margin:0 auto;
-    cursor:pointer;
     background-repeat:no-repeat;
     background-position:center;
     border:1px solid var(--colorM);
@@ -510,10 +502,6 @@ div.menu-item-emoji,div.menu-item-label{
 div.menu-item-emoji{
     font-size:1.7rem;
 }
-select.lng-selector{
-    float:right;
-    clear:none;
-}
 
 /** WIDGETS **/
 .file-upload{
@@ -611,7 +599,7 @@ summary.log{
     background: none;
 }
 article.log{
-    background-color:var(--looggerBg);
+    background-color:var(--loggerBg);
     height:11vh;
     width:100%;
     margin:0;
@@ -841,22 +829,16 @@ div.calendar-timeline{
 .calendar-event-selected{
     border:2px solid var(--attentionColor);
 }
-.calendar-settings-wrapper{
-    clear:none;
-    margin:0.5rem 0.5rem 0.5rem 0;
-    padding:0.25rem;
-    border: 1px solid var(--colorM);
-}
 /** STATUS **/
-.status-off,input.status-off{
+.status-off{
     color:var(--color);
     background-color:var(--green);
 }
-.status-on,input.status-on{
+.status-on{
     color:var(--bgColor);
     background-color:var(--blueH);
 }
-.status-on,.status-off,input.status-on,input.status-off{
+.status-on,.status-off{
     clear:none;
     min-width:4rem;
     padding:0.1rem;

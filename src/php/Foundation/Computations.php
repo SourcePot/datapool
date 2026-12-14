@@ -84,35 +84,11 @@ class Computations{
         'string(A</br>B)'=>'string(A</br>B)',
     ];
 
+    // the interval string is lowercased before these replacements
     private const DATEINTERVAL_CLEANUP=[
-        'Jahre'=>'years',
-        'jahre'=>'years',
-        'Jahr'=>'year',
-        'jahr'=>'year',
-        'Monate'=>'months',
-        'monate'=>'months',
-        'Monat'=>'month',
-        'monat'=>'month',
-        'Wochen'=>'weeks',
-        'wochen'=>'weeks',
-        'Woche'=>'week',
-        'woche'=>'week',
-        'Tage'=>'days',
-        'tage'=>'days',
-        'Tag'=>'day',
-        'tag'=>'day',
-        'Stunden'=>'hours',
-        'stunden'=>'hours',
-        'Stunde'=>'hour',
-        'stunde'=>'hour',
-        'Minuten'=>'minutes',
-        'minuten'=>'minutes',
-        'Minute'=>'minute',
-        'minute'=>'minute',
-        'Sekunden'=>'seconds',
-        'sekunden'=>'seconds',
-        'Sekunde'=>'second',
-        'sekunde'=>'second',
+        'jahre'=>'years','jahr'=>'year','monate'=>'months','monat'=>'month','wochen'=>'weeks','woche'=>'week',
+        'tage'=>'days','tag'=>'day','stunden'=>'hours','stunde'=>'hour','minuten'=>'minutes',
+        'sekunden'=>'seconds','sekunde'=>'second',
         ';'=>'+',','=>'+','/'=>'+','\\'=>'+','|'=>'+',
     ];
 
@@ -129,9 +105,10 @@ class Computations{
         'USD',
     ];
 
-    private const ARR_COLUMNS=['Content'=>TRUE,'PARAMS'=>TRUE,];
+    private const ARR_COLUMNS=['Content'=>TRUE,'Params'=>TRUE];
     
     private $matchObj=NULL;
+    private $asset=NULL;
     private $combineCache=[];
 
     private $oc=[];
@@ -164,27 +141,27 @@ class Computations{
     {
         if (($value['isValid']??TRUE)===FALSE){
             $this->oc['logger']->log('notice','Invalid value skipped: "{column}[{key}]": {error}',['column'=>$column,'key'=>$key,'error'=>$value['Error']??'']);
-            return False;
+            return FALSE;
         } else if (!empty($value['Warning'])){
             $this->oc['logger']->log('info','Warning for value "{column}[{key}]": {warning}',['column'=>$column,'key'=>$key,'warning'=>$value['Warning']]);
         }
         $cacheIdStr=$combineOperation.$column.$groupingColumnValue;
         $cacheIdStr.=(empty(self::ARR_COLUMNS[$column]))?'':$key;
-        $cachId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($cacheIdStr,TRUE);
-        $this->combineCache[$cachId]['__COLUMN__']=$column;
-        $this->combineCache[$cachId]['__OPERATION__']=$combineOperation;
-        $this->combineCache[$cachId]['__GROUPING_COLUMN__']=$groupingColumnValue;
-        $this->combineCache[$cachId]['__DATATYPE__']=$dataType;
+        $cacheId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($cacheIdStr,TRUE);
+        $this->combineCache[$cacheId]['__COLUMN__']=$column;
+        $this->combineCache[$cacheId]['__OPERATION__']=$combineOperation;
+        $this->combineCache[$cacheId]['__GROUPING_COLUMN__']=$groupingColumnValue;
+        $this->combineCache[$cacheId]['__DATATYPE__']=$dataType;
         $value=$this->adjustDatatypeBasedOnOperation($value,$combineOperation);
         if (!empty(self::ARR_COLUMNS[$column])){
             // array columns
-            $index=count($this->combineCache[$cachId]['__VALUES__'][$key]??[]);
-            $this->combineCache[$cachId]['__VALUES__'][$key][$index]=$value;
+            $index=count($this->combineCache[$cacheId]['__VALUES__'][$key]??[]);
+            $this->combineCache[$cacheId]['__VALUES__'][$key][$index]=$value;
         } else {
             // non-array columns
-            if (!isset($this->combineCache[$cachId]['__VALUES__'][$key])){
+            if (!isset($this->combineCache[$cacheId]['__VALUES__'][$key])){
                 // only safe the first value at a specific key
-                $this->combineCache[$cachId]['__VALUES__'][$key]=$value;
+                $this->combineCache[$cacheId]['__VALUES__'][$key]=$value;
             }
         }
         return TRUE;
@@ -201,6 +178,9 @@ class Computations{
             $value=strval($scalarValue);
         } else if (stripos($combineOperation,'bool')!==FALSE){
             $value=!empty($scalarValue);
+        } else if ($this->isNumericOperation($combineOperation) && is_string($scalarValue) && preg_match('/\d/',$scalarValue)){
+            // min, max, average, range, standard deviation need numbers, text without any digit is still skipped
+            $value=$this->value2numeric($scalarValue);
         }
         return $value;
     }
@@ -231,7 +211,7 @@ class Computations{
             // non-array columns
             $arr=[];
             foreach($cache['__VALUES__'] as $key=>$value){
-                $arr[$key]=$value=$this->arr2value($value);
+                $arr[$key]=$this->arr2value($value);
             }
             $flatEntry[$cache['__COLUMN__']]=$this->arrOperation($arr,$cache['__OPERATION__'],TRUE,$cache['__DATATYPE__']??'');
         } else {
@@ -240,13 +220,8 @@ class Computations{
                 $flatEntry[$cache['__COLUMN__']]=[];
             }
             foreach($cache['__VALUES__'] as $key=>$value){
-                if (empty($cache['__OPERATION__'])){
-                    // Operation: ''=>'{...}'
-                    $flatEntry[$cache['__COLUMN__']][$key]=$this->arrOperation($value,$cache['__OPERATION__'],FALSE,$cache['__DATATYPE__']??'');
-                } else {
-                    // Operation not: ''=>'{...}'
-                    $flatEntry[$cache['__COLUMN__']][$key]=$this->arrOperation($value,$cache['__OPERATION__'],TRUE,$cache['__DATATYPE__']??'');
-                }
+                // Operation ''=>'{...}' keeps the array, all other operations return a scalar
+                $flatEntry[$cache['__COLUMN__']][$key]=$this->arrOperation($value,$cache['__OPERATION__'],!empty($cache['__OPERATION__']),$cache['__DATATYPE__']??'');
             }
         }
         return $flatEntry;
@@ -262,8 +237,8 @@ class Computations{
             if (!is_float($value) && !is_int($value)){continue;}
             $sum+=$value;
             $numberCount++;
-            if ($min===NULL || $value<($min??$value)){$min=$value;}
-            if ($max===NULL || $value>($max??$value)){$max=$value;}
+            if ($min===NULL || $value<$min){$min=$value;}
+            if ($max===NULL || $value>$max){$max=$value;}
         }
         $avg=($numberCount!==0)?($sum/$numberCount):NULL;
         $population_standard_deviation=0;
@@ -338,7 +313,7 @@ class Computations{
                 'keep'=>$value,
                 'geo'=>$value,
                 'string'=>$this->str2str($value),
-                'string2lower'=>$this->str2str(strtolower($value)),
+                'string2lower'=>mb_strtolower($this->str2str($value)),
                 'stringNoWhitespaces'=>$this->convert2stringWhitespaces($value,''),
                 'stringNoMultipleWhitespaces'=>$this->convert2stringWhitespaces($value,' '),
                 'stringWordChrsOnly'=>$this->convert2stringWordChrsOnly($value,''),
@@ -356,7 +331,7 @@ class Computations{
                 'dateExchageRates'=>$this->oc['SourcePot\Datapool\Foundation\Money']->date2exchageRates($value),
                 'excelDateExchageRates'=>$this->oc['SourcePot\Datapool\Foundation\Money']->excelDate2exchageRates($value),
                 'shortHash'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($value,TRUE),
-                'hash'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($value,False),
+                'hash'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($value,FALSE),
                 'codepfad'=>$this->convert2codepfadArr($value),
                 'unycom'=>$this->convert2unycom($value),
                 'unycomFamily'=>$this->convert2unycomByKey($value,'Family'),
@@ -366,14 +341,21 @@ class Computations{
                 'unycomRefNoWhitspaces'=>$this->convert2unycomByKey($value,'Reference without \s'),
                 'userIdNameComma'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),3),
                 'userIdName'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),1),
-                'userIdEmail'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),7),
+                'useridemail','userIdEmail'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),7),
                 'userIdPhone'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),8),
                 'userIdMobile'=>$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract(strval($value),9),
+                default=>$this->unknownDataType($value,strval($dataType)),
             };
         }
         return $newValue;
     }
     
+    private function unknownDataType($value,string $dataType)
+    {
+        $this->oc['logger']->log('warning','Unknown data type "{dataType}", value kept as is.',['dataType'=>$dataType]);
+        return $value;
+    }
+
     private function str2str($string):string
     {
         $string=strval($string);
@@ -398,20 +380,20 @@ class Computations{
         $float=NULL;
         foreach($comps as $divider){
             $divider=floatval($divider);
-            $float=(isset($float))?($float/$divider):$divider;
+            $float=(isset($float))?$this->divide($float,$divider):$divider;
         }
         return $float;
     }
     
     public function str2float($string):float
     {
-        $asset=new \SourcePot\Asset\Asset();
         if (is_int($string) || is_float($string)){
             return floatval($string);
         } else if (is_bool($string)){
             return ($string)?1:0;
         } else if (is_string($string)){
-            $assetArr=$asset->guessAssetFromString($string);
+            $this->asset??=new \SourcePot\Asset\Asset();
+            $assetArr=$this->asset->guessAssetFromString($string);
             return $assetArr['value'];
         } else {
             return 0;
@@ -445,7 +427,7 @@ class Computations{
     {
         $value=$this->str2str($value);
         $codepfade=explode(';',$value);
-        $arr=[0=>['FhI'=>0,'FhI Teil'=>0,'OE'=>0,'Codepfad all'=>'0|0|0'],];
+        $arr=[];
         foreach($codepfade as $codePfadIndex=>$codepfad){
             $codepfadComps=explode('\\',$codepfad);
             $arr[$codePfadIndex]=[
@@ -460,7 +442,6 @@ class Computations{
     
     public function convert2unycomByKey($value,string $key='Country'):string
     {
-        $value=$this->str2str($value);
         $unycomArr=$this->convert2unycom($value);
         return (isset($unycomArr[$key]))?$unycomArr[$key]:'';
     }
@@ -505,27 +486,44 @@ class Computations{
         return FALSE;
     }
 
+    private function isNan($value):bool
+    {
+        return is_float($value) && is_nan($value);
+    }
+
+    private function divide(float|int $a,float|int $b):float|int
+    {
+        if ($b==0){
+            // avoid division by zero
+            return ($a==0)?NAN:(($a<0)?-INF:INF);
+        }
+        return $a/$b;
+    }
+
     public function isTrueConst($value,$condition):bool|NULL
     {
         // value conditioning
         $value=$this->value2numeric($value);
-        if ($value===NAN){
+        if ($this->isNan($value)){
             return NULL;
         }
         if (strpos($condition,'INF')!==FALSE){
-            $value=intval($value);
-            $value=(strpos($condition,'±')===FALSE)?$value:abs($value);
-            $const=INF;
+            if (strpos($condition,'±')!==FALSE){
+                $value=abs(floatval($value));
+                $const=INF;
+            } else {
+                $const=(strpos($condition,'-INF')!==FALSE)?-INF:INF;
+            }
         } else if (strpos($condition,'0')!==FALSE){
             if (strpos($condition,'=')!==FALSE){
-                $value=round($value,self::COMPARE_EQUAL_PRECISION);
+                $value=round(floatval($value),self::COMPARE_EQUAL_PRECISION);
             }
             $const=0;
         } else {
             return NULL;
         }
-        $condition=trim($condition,'INFNAN±0');
-        // comparison
+        // comparison operator, e.g. "==" from "==-INF" or ">" from ">0"
+        $condition=preg_replace('/(±|-)?(INF|0)$/u','',$condition);
         return $this->isTrue($value,$const,$condition);
     }
 
@@ -541,9 +539,9 @@ class Computations{
         } else if ($condition==='!strpos'){
             return stripos((string)$valueA,(string)$valueB)===FALSE;
         } else if ($condition==='containsRegexMatch'){
-            return boolval(preg_match('/'.(string)$valueB.'/',(string)$valueA,$matches));
+            return boolval(preg_match('/'.(string)$valueB.'/',(string)$valueA));
         } else if ($condition==='!containsRegexMatch'){
-            return boolval(preg_match('/'.(string)$valueB.'/',(string)$valueA,$matches))===FALSE;
+            return boolval(preg_match('/'.(string)$valueB.'/',(string)$valueA))===FALSE;
         } else if ($condition==='TRUE'){
             return TRUE;
         } else if ($condition==='FALSE'){
@@ -551,24 +549,27 @@ class Computations{
         }
         $valueA=$this->value2numeric($valueA);
         $valueB=$this->value2numeric($valueB);
-        if ($valueA===NAN || $valueB===NAN){
+        if ($this->isNan($valueA) || $this->isNan($valueB)){
             return NULL;
         }
-        // numeric tests
+        // numeric tests, equality with COMPARE_EQUAL_PRECISION decimals
+        $isEqual=round(floatval($valueA),self::COMPARE_EQUAL_PRECISION)==round(floatval($valueB),self::COMPARE_EQUAL_PRECISION);
         if ($condition==='>'){
             return $valueA>$valueB;
-        } else if ($condition==='==' || $condition==='>=' || $condition==='<='){
-            return round(floatval($valueA),self::COMPARE_EQUAL_PRECISION)==round($valueB,self::COMPARE_EQUAL_PRECISION);
+        } else if ($condition==='=='){
+            return $isEqual;
+        } else if ($condition==='>='){
+            return $isEqual || $valueA>$valueB;
+        } else if ($condition==='<='){
+            return $isEqual || $valueA<$valueB;
         } else if ($condition==='!='){
-            return round(floatval($valueA),self::COMPARE_EQUAL_PRECISION)!=round($valueB,self::COMPARE_EQUAL_PRECISION);
+            return !$isEqual;
         } else if ($condition==='<'){
             return $valueA<$valueB;
         } else if ($condition==='&&'){
             return boolval($valueA&$valueB);
         } else if ($condition==='||'){
             return boolval($valueA|$valueB);
-        } else if ($condition==='xor'){
-            return boolval($valueA xor $valueB);
         } else if ($condition==='^'){
             return boolval($valueA^$valueB);
         } else if ($condition==='~'){
@@ -588,7 +589,7 @@ class Computations{
             $valueBstr=strval($this->arr2value($valueB));
             $valueAnum=$this->value2numeric($valueA);
             $valueBnum=$this->value2numeric($valueB);
-            if ($valueA===NAN || $valueB===NAN){
+            if ($this->isNan($valueAnum) || $this->isNan($valueBnum)){
                 $result=NAN;
             } else if (isset(self::COMBINE_OPTIONS[$operation])){
                 if ($this->isNumericOperation($operation)){
@@ -613,77 +614,42 @@ class Computations{
             } else if ($operation==='&'){
                 $result=intval($valueAnum)&intval($valueBnum);
             } else if ($operation==='/'){
-                if ($valueBnum==0){
-                    $result=($valueAnum<0)?(-INF):INF; // avoid division by zero
-                } else {
-                    $result=$valueAnum/$valueBnum;
-                }
+                $result=$this->divide($valueAnum??0,$valueBnum??0);
             } else if ($operation==='%'){
-                if ($valueBnum==0){
-                    $result=($valueAnum<0)?(-INF):INF; // avoid division by zero
-                } else {
+                if (floatval($valueBnum)==0){
+                    $result=$this->divide($valueAnum??0,0);
+                } else if (is_int($valueAnum) && is_int($valueBnum)){
                     $result=$valueAnum%$valueBnum;
+                } else {
+                    $result=fmod(floatval($valueAnum),floatval($valueBnum));
                 }
             } else if ($operation==='regexMatch'){
                 preg_match('/'.$valueBstr.'/',$valueAstr,$match);
                 $result=$match[0]??NULL;
-            } else if ($operation==='addDateIntervalStr' || $operation==='addDateInterval' || $operation==='subDateIntervalStr' || $operation==='subDateInterval'){
-                $dateArr=$this->oc['SourcePot\Datapool\Calendar\Calendar']->str2date($valueAstr);
-                $dateTimeObj= new \DateTime($dateArr['RFC2822']);
-                try{
-                    if ($operation==='addDateIntervalStr'){
-                        $valueBstr=strtr($valueBstr,self::DATEINTERVAL_CLEANUP);
-                        $dateTimeObj->add(\DateInterval::createFromDateString($valueBstr));
-                    } else if ($operation==='addDateInterval'){
-                        $dateTimeObj->add(new \DateInterval($valueBstr));
-                    } else if ($operation==='subDateIntervalStr'){
-                        $valueBstr=strtr($valueBstr,self::DATEINTERVAL_CLEANUP);
-                        $dateTimeObj->sub(\DateInterval::createFromDateString($valueBstr));
-                    } else if ($operation==='subDateInterval'){
-                        $dateTimeObj->sub(new \DateInterval($valueBstr));
-                    }
-                    $dateTimeObj->setTimezone(new \DateTimeZone(\SourcePot\Datapool\Root::DB_TIMEZONE));
-                    $result=$dateTimeObj->format('Y-m-d H:i:s');
-                } catch(\Exception $e){
-                    $result=$e->getMessage();
-                }
-            } else if ($operation==='addYearsToDate' || $operation==='addMonthsToDate' || $operation==='addDaysToDate' ||
-                       $operation==='subYearsFromDate' || $operation==='subMonthsFromDate' || $operation==='subDaysFromDate'){
-                $dateArr=$this->oc['SourcePot\Datapool\Calendar\Calendar']->str2date($valueAstr);
-                $dateTimeObj= new \DateTime($dateArr['RFC2822']);
-                $intervalType=preg_replace('/(add)|(sub)|(ToDate)|(FromDate)|/','',$operation);
-                $valueBstr=preg_replace('/[^0-9]+/','',$valueBstr).' '.strtolower($intervalType);
-                try{ 
-                    if (strpos($operation,'add')===FALSE){
-                        $dateTimeObj->sub(\DateInterval::createFromDateString($valueBstr));
+            } else if (in_array($operation,['addDateIntervalStr','addDateInterval','subDateIntervalStr','subDateInterval'],TRUE)){
+                $result=$this->dateOperation($valueAstr,function(\DateTime $dateTimeObj) use ($operation,$valueBstr){
+                    if (strpos($operation,'Str')!==FALSE){
+                        $interval=\DateInterval::createFromDateString(strtr(mb_strtolower($valueBstr),self::DATEINTERVAL_CLEANUP));
                     } else {
-                        $dateTimeObj->add(\DateInterval::createFromDateString($valueBstr));
+                        $interval=new \DateInterval($valueBstr);
                     }
-                    $dateTimeObj->setTimezone(new \DateTimeZone(\SourcePot\Datapool\Root::DB_TIMEZONE));
-                    $result=$dateTimeObj->format('Y-m-d H:i:s');
-                } catch(\Exception $e){
-                    $result=$e->getMessage();
-                }
+                    if (strpos($operation,'add')===0){$dateTimeObj->add($interval);} else {$dateTimeObj->sub($interval);}
+                });
+            } else if (in_array($operation,['addYearsToDate','addMonthsToDate','addDaysToDate','subYearsFromDate','subMonthsFromDate','subDaysFromDate'],TRUE)){
+                $intervalType=preg_replace('/(add)|(sub)|(ToDate)|(FromDate)/','',$operation);
+                $intervalStr=preg_replace('/[^0-9]+/','',$valueBstr).' '.strtolower($intervalType);
+                $result=$this->dateOperation($valueAstr,function(\DateTime $dateTimeObj) use ($operation,$intervalStr){
+                    $interval=\DateInterval::createFromDateString($intervalStr);
+                    if (strpos($operation,'add')===0){$dateTimeObj->add($interval);} else {$dateTimeObj->sub($interval);}
+                });
             } else if ($operation==='changeTimezone'){
-                $valueBstr=strtr($valueBstr,self::TIMEZONE_CLEANUP);
-                $dateArr=$this->oc['SourcePot\Datapool\Calendar\Calendar']->str2date($valueAstr);
-                try{
-                    $dateTimeObj= new \DateTime($dateArr['RFC2822']);
-                    $dateTimeObj->setTimezone(new \DateTimeZone($valueBstr));
-                    $result=$dateTimeObj->format('Y-m-d H:i:s');
-                } catch(\Exception $e){
-                    $result=$e->getMessage();
-                }
+                // "A" in system timezone, returned in target timezone "B"
+                $timezone=strtr($valueBstr,self::TIMEZONE_CLEANUP);
+                $result=$this->dateOperation($valueAstr,function(\DateTime $dateTimeObj){},$timezone);
             } else if ($operation==='setTimezone'){
-                $valueBstr=strtr($valueBstr,self::TIMEZONE_CLEANUP);
-                $dateArr=$this->oc['SourcePot\Datapool\Calendar\Calendar']->str2date($valueAstr);
-                try{
-                    $dateTimeObj= new \DateTime($dateArr['System'],new \DateTimeZone($valueBstr));
-                    $dateTimeObj->setTimezone(new \DateTimeZone(\SourcePot\Datapool\Root::DB_TIMEZONE));
-                    $result=$dateTimeObj->format('Y-m-d H:i:s');
-                } catch(\Exception $e){
-                    $result=$e->getMessage();
-                }
+                // "A" read as time in timezone "B", returned in system timezone
+                $timezone=strtr($valueBstr,self::TIMEZONE_CLEANUP);
+                $result=$this->dateOperation($valueAstr,function(\DateTime $dateTimeObj){},\SourcePot\Datapool\Root::DB_TIMEZONE,$timezone);
             }
         }
         $result=($result==='NULL')?NULL:$result;
@@ -695,6 +661,27 @@ class Computations{
         return $result;
     }
     
+    /**
+    * Applies $modify to date "A" and returns the result formatted as "Y-m-d H:i:s" in $targetTimezone.
+    * With $sourceTimezone set, "A" is read as a local time in that timezone. Errors are returned as message, as before.
+    */
+    private function dateOperation(string $dateStr,callable $modify,string $targetTimezone=\SourcePot\Datapool\Root::DB_TIMEZONE,string $sourceTimezone=''):string
+    {
+        $dateArr=$this->oc['SourcePot\Datapool\Calendar\Calendar']->str2date($dateStr);
+        try{
+            if ($sourceTimezone===''){
+                $dateTimeObj=new \DateTime($dateArr['RFC2822']);
+            } else {
+                $dateTimeObj=new \DateTime($dateArr['System'],new \DateTimeZone($sourceTimezone));
+            }
+            $modify($dateTimeObj);
+            $dateTimeObj->setTimezone(new \DateTimeZone($targetTimezone));
+            return $dateTimeObj->format('Y-m-d H:i:s');
+        } catch(\Exception $e){
+            return $e->getMessage();
+        }
+    }
+
     public function matchEntry($needle,$matchSelector,$matchFlatKey,$matchType='contains',$isSystemCall=FALSE):array
     {
         $matchColumn=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2column($matchFlatKey);

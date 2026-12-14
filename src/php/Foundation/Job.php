@@ -19,7 +19,10 @@ class Job{
         'SourcePot\Datapool\GenericApps\Feeds'=>533,
     ];
 
+    private const LOCK_FILE_NAME='job.lock';
+
     private $oc=[];
+    private $lockHandle=NULL;
     
     public function __construct(array $oc)
     {
@@ -38,9 +41,15 @@ class Job{
     {
         $arr['run']=$arr['run']??'';
         $arr['page html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h1','element-content'=>'Job processing triggered']);
+        // only one job processing at a time, the lock is held until the job settings are saved
+        if (!$this->acquireLock()){
+            $arr['page html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>'Skipped, other job processing still running']);
+            return $arr;
+        }
         $jobUser=$this->oc['SourcePot\Datapool\Foundation\Database']->hasEntry(['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'Group'=>'Job'],TRUE);
         if (empty($jobUser)){
             $arr['page html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>'Skipped, system job account missing']);
+            $this->releaseLock();
             return $arr;
         } else {
             $this->oc['SourcePot\Datapool\Foundation\User']->loginUser($jobUser);
@@ -109,7 +118,7 @@ class Job{
             try{
                 $jobVars['Content']=$this->oc[$dueJob]->$dueMethod($jobVars['Content']);
                 $arr['page html'].=$jobVars['Content']['html']??'';
-            } catch(\Exception $e){
+            } catch(\Throwable $e){
                 $context['dueJob']=$dueJob;
                 $context['msg']=$e->getMessage();
                 $this->oc['logger']->log('error','"{class}→{function}()": job "{dueJob}" failed with "{msg}".',$context);
@@ -134,7 +143,35 @@ class Job{
         }
         $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($allJobsSetting,TRUE);
         $this->oc['SourcePot\Datapool\Components\Logout']->logoutUser();
+        $this->releaseLock();
         return $arr;
+    }
+
+    /**
+    * @return bool TRUE if the job lock was acquired, FALSE if another job processing holds it. The lock is released by releaseLock() or automatically when the script ends.
+    */
+    private function acquireLock():bool
+    {
+        $lockFile=$GLOBALS['dirs']['setup'].self::LOCK_FILE_NAME;
+        $handle=fopen($lockFile,'c');
+        if ($handle===FALSE){
+            $this->oc['logger']->log('error','"{class}→{function}()": failed to open lock file "{lockFile}".',['class'=>__CLASS__,'function'=>__FUNCTION__,'lockFile'=>$lockFile]);
+            return FALSE;
+        }
+        if (!flock($handle,LOCK_EX|LOCK_NB)){
+            fclose($handle);
+            return FALSE;
+        }
+        $this->lockHandle=$handle;
+        return TRUE;
+    }
+
+    private function releaseLock():void
+    {
+        if ($this->lockHandle===NULL){return;}
+        flock($this->lockHandle,LOCK_UN);
+        fclose($this->lockHandle);
+        $this->lockHandle=NULL;
     }
     
     public function getJobOverview(array $arr):array

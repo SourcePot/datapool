@@ -1,5 +1,5 @@
 jQuery(document).ready(function(){
-	
+
 /** BASIC PAGE CONTENT STYLING **/
 	if (jQuery('article.transparent').length){
 		jQuery('div.bg-media').hide();
@@ -31,29 +31,32 @@ jQuery(document).ready(function(){
 	}
 	addSafetyCoverEvent();
 	function addSafetyCoverEvent(){
-		jQuery('p.cover').unbind('click');
-		jQuery('p.cover').bind('click',safetyCoverClick);
+		jQuery('p.cover').off('click').on('click',safetyCoverClick);
 	}
 	function safetyCoverClick(element){
 		let height=jQuery(this).parent('.cover-wrapper').height()+'px';
 		jQuery(this).animate({'top':height},500).delay(5000).animate({'top':0},200);
 	}
 
+    // Elements with a "trigger-id" click the button with that id: text and password fields on Enter, other elements on change.
+    // Called on page load and after every container reload, each element is set up only once.
     initTriggerIds();
     function initTriggerIds(){
-        jQuery('[trigger-id]').each(function(i){
+        jQuery('[trigger-id]').not('[trigger-init]').each(function(i){
             let btnSelector='#'+jQuery(this).attr('trigger-id');
+            jQuery(this).attr('trigger-init','1');
 			if (jQuery(this).attr("type")==='text' || jQuery(this).attr("type")==='password'){
-				jQuery(this).unbind('keydown');
-                jQuery(this).on('keydown',function(e){
+                jQuery(this).off('keydown').on('keydown',function(e){
                     if (e.keyCode===13){
                         e.preventDefault();
                         jQuery(btnSelector).click();
                     }
                 });
+            } else if (jQuery(this).is('.file-upload[type=file]')){
+                // upload fields are handled by fileupload.js, which sends the files one by one
+                jQuery(btnSelector).hide();
             } else {
-                jQuery(this).unbind('change');
-                jQuery(this).on('change',function(e){
+                jQuery(this).off('change').on('change',function(e){
                     jQuery(btnSelector).click();
                 });
                 jQuery(btnSelector).hide();
@@ -64,8 +67,8 @@ jQuery(document).ready(function(){
 /** Geo location **/
 	const options = {
 		maximumAge: 300000,
-		timeout: 15000, //Longer timeout for low accuracy
-		enableHighAccuracy: true // for faster, less accurate result
+		timeout: 15000,
+		enableHighAccuracy: true // more accurate, but might take longer
 	};
 
 	function success(pos) {
@@ -73,17 +76,18 @@ jQuery(document).ready(function(){
 		jQuery.ajax({
 			method:"POST",
 			url:'js.php',
-			context:document.body,
-			data:{'function':'updateUserLocationHook','Geo':{'lat':crd.latitude,'lon':pos.coords.longitude,'alt':pos.coords.altitude,'accuracy':pos.coords.accuracy}},
+			data:{'function':'updateUserLocationHook','Geo':{'lat':crd.latitude,'lon':crd.longitude,'alt':crd.altitude,'accuracy':crd.accuracy}},
 			dataType: "json"
 		});
 	}
 
 	function error(err) {
+		// report the error once per browser session only, e.g. if the user has blocked location access
+		if (sessionStorage.getItem('userLocationErrorSent')){return;}
+		sessionStorage.setItem('userLocationErrorSent','1');
 		jQuery.ajax({
 			method:"POST",
 			url:'js.php',
-			context:document.body,
 			data:{'function':'updateUserLocationHook','Geo':{'error':err.code,'message':err.message}},
 			dataType: "json"
 		});
@@ -92,7 +96,7 @@ jQuery(document).ready(function(){
 	if (jQuery('#user-location-hook').length>0){
 		navigator.geolocation.getCurrentPosition(success, error, options);
 	}
-	
+
 /** STEP-BY-STEP ENTRY PRESENTATION (loadEntry), used e.g. by the forum **/
 	var busyLoadingEntry=false,mediaElements=[],lastMediaId='',mediaWasTriggered=false;
 	function loadNextEntry(){
@@ -120,7 +124,6 @@ jQuery(document).ready(function(){
 		jQuery.ajax({
 			method:"POST",
 			url:'js.php',
-			context:document.body,
 			data:arr,
 			dataType: "json"
 		}).done(function(data){
@@ -130,8 +133,9 @@ jQuery(document).ready(function(){
 				jQuery(arr['replaceSelector']).replaceWith(data['arr']);
 			}
 			jQuery('[id=js-refresh]').click();
-			if (jQuery(data['arr']).find('video','audio').length>0){
-				mediaId=jQuery(data['arr']).find('video','audio').attr('id');
+			let media=jQuery(data['arr']).find('video,audio');
+			if (media.length>0){
+				let mediaId=media.attr('id');
 				jQuery('#'+mediaId).get(0).pause();
 				addEvent2media(mediaId);
 			}
@@ -151,7 +155,7 @@ jQuery(document).ready(function(){
 			}
 		}
 	}
-	
+
 	function addEvent2media(mediaId){
 		lastMediaId=mediaId;
 		mediaElements.push(mediaId);
@@ -173,7 +177,7 @@ jQuery(document).ready(function(){
 					lastElemetWasVisible=(parseInt(jQuery(this).css('z-index'))>5);
 					jQuery(this).css('z-index',5);
 				}
-			});		
+			});
 			if (noneUpdated){
 				jQuery(shuffle).children('article').eq(0).css('z-index',10);
 			}
@@ -181,24 +185,29 @@ jQuery(document).ready(function(){
 	}
 
 /** GeoTools dynamic map **/
-    var mapEntryObjArr={};
+    var mapEntryObjArr=[];
     var mapEntries={};
-    loadDynamicMap()
-    
+    loadDynamicMap();
+
     function loadDynamicMap(){
         mapEntries={};
-        mapEntryGeoArr=Object.values(jQuery('[data-lat][data-lon]'));
-		if (mapEntryGeoArr.length>0 && jQuery('[function=getDynamicMap]').length>0){
-			loadMapGeoArr();
-		}
-		mapEntryObjArr=Object.values(jQuery('[entry-id]'));
-		if (mapEntryObjArr.length>0 && jQuery('[function=getDynamicMap]').length>0){
-			loadMapEntry();
-		} else {
+        mapEntryObjArr=[];
+		if (jQuery('[function=getDynamicMap]').length===0){
 			entries2dynamicMap();
+			return;
 		}
+		loadMapGeoArr();
+		// one request per entry: elements of the same entry (e.g. its buttons) share Source and EntryId
+		let seen={};
+		jQuery('[entry-id][source]').each(function(){
+			let key=jQuery(this).attr('source')+'|'+jQuery(this).attr('entry-id');
+			if (seen[key]){return true;}
+			seen[key]=true;
+			mapEntryObjArr.push(this);
+		});
+		loadMapEntry();
 	}
-    
+
 	function loadMapGeoArr(){
 		jQuery('[data-lat][data-lon]').each(function(i){
 			let lat=parseFloat(jQuery(this).attr('data-lat')),lon=parseFloat(jQuery(this).attr('data-lon'));
@@ -209,50 +218,43 @@ jQuery(document).ready(function(){
 
     function loadMapEntry(){
         let obj=mapEntryObjArr.shift();
-		if (obj == undefined){
+		if (obj===undefined){
 			entries2dynamicMap();
-			return true;
+			return;
 		}
-        let arr={'Source':jQuery(obj).attr('source'),
-                 'EntryId':jQuery(obj).attr('entry-id'),
-                 'function':'entryById',
-                };
-        if (typeof arr['Source']!=='undefined' && typeof arr['EntryId']!=='undefined'){
-            jQuery.ajax({
-                method:"POST",
-                url:'js.php',
-                context:document.body,
-                data:arr,
-                dataType:"json"
-            }).done(function(data){
+        let arr={'Source':jQuery(obj).attr('source'),'EntryId':jQuery(obj).attr('entry-id'),'function':'entryById'};
+        jQuery.ajax({
+            method:"POST",
+            url:'js.php',
+            data:arr,
+            dataType:"json"
+        }).done(function(data){
+            if (data && data['arr'] && data['arr']['EntryId']!==undefined){
                 mapEntries[data['arr']['EntryId']]=data['arr'];
-            }).fail(function(data){
-                console.log(data);
-            }).always(function(){
-				loadMapEntry();
-            });
-        } else {
-            loadMapEntry();
-        }
+            }
+        }).fail(function(data){
+            console.log(data);
+        }).always(function(){
+			loadMapEntry();
+        });
     }
     function entries2dynamicMap(){
 		if (jQuery('[data-location]').length==0){return true;}
 		let location=jQuery('[data-location]').attr('data-location').split(',');
-		var map=false;
-        map=L.map('dynamic-map');
+        let map=L.map('dynamic-map');
         map.setView([location[0],location[1]],location[2]);
-        const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
 				maxZoom: 19,
 				attribution: '&copy; <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>'
 			}).addTo(map);
         var selectBtns={};
         for (const [key,value] of Object.entries(mapEntries)){
-            if (typeof value['Params']['Geo']!=='undefined'){
+            if (value['Params'] && typeof value['Params']['Geo']!=='undefined'){
 				let lat=parseFloat(value['Params']['Geo']['lat']);
 				let lon=parseFloat(value['Params']['Geo']['lon']);
 				if (isNaN(lat) || isNaN(lon)){continue;}
-				var marker=L.marker([lat,lon]).addTo(map);
-                var tooltip=L.tooltip().setLatLng([lat,lon]).setContent(value['Folder']+'<br/>'+value['Name']).addTo(map);
+				let marker=L.marker([lat,lon]).addTo(map);
+                L.tooltip().setLatLng([lat,lon]).setContent(value['Folder']+'<br/>'+value['Name']).addTo(map);
                 selectBtns[jQuery(marker).attr('_leaflet_id')]=value['EntryId'];
 				marker.on('click',function(e){
                     var selectBtnEntryId=selectBtns[jQuery(this).attr('_leaflet_id')];
@@ -265,34 +267,17 @@ jQuery(document).ready(function(){
             }
         }
     }
-/** CLIPBOARD **/
-    jQuery('button[id^=clipboard]').on('click',function(e){
-        e.preventDefault();
-        let id=jQuery(this).attr('id').split('-').pop();
-        let text=document.getElementById(id).innerHTML;
-        jQuery('button[id^=clipboard]').parent().css({backgroundColor:""});
-        try{
-            navigator.clipboard.writeText(text);
-            jQuery(this).parent().addClass('blue');
-        } catch (e){
-			console.log(e);
-            jQuery(this).addClass('attention');
-        }
-        
-    });
 
 /** PRINTING **/
     jQuery('button:contains("❐")').on('click',function(e){
         e.preventDefault();
-        //console.log(jQuery(this).parent('article'));
         window.print();
     });
 
 /** EMOJI PROCESSING **/
 	addEmojiEvent();
 	function addEmojiEvent(){
-		jQuery('a.emoji').unbind('click');
-		jQuery('a.emoji').bind('click',emojiClick);
+		jQuery('a.emoji').off('click').on('click',emojiClick);
 	}
 	function emojiClick(element){
 		element.preventDefault();
@@ -310,10 +295,10 @@ jQuery(document).ready(function(){
 		jQuery('div[class*=preview]').each(function(imgIndex){
 			let img={'id':jQuery(this).attr('id'),'Source':jQuery(this).attr('source'),'EntryId':jQuery(this).attr('entry-id'),'index':imgs.length};
 			imgs.push(img);
-			jQuery(this).unbind('click').bind('click',loadImageByItem);
+			jQuery(this).off('click').on('click',loadImageByItem);
 		});
     }
-    
+
     function loadImageByItem(){
 		var itemId=jQuery(this).attr('id');
         jQuery(imgs).each(function(index){
@@ -325,13 +310,12 @@ jQuery(document).ready(function(){
 			}
         });
     }
-    
+
 	function loadImage(index){
         let data={'function':'loadImage','selector':imgs[index]};
         jQuery.ajax({
 			method:"POST",
 			url:'js.php',
-			context:document.body,
 			data:data,
 			dataType: "json"
 		}).done(function(data){
@@ -349,20 +333,20 @@ jQuery(document).ready(function(){
 		html=html+'<p style="float:inherit;" id="overlay-title">'+img['title']+'</p>';
 		html=html+imgBtn;
 		let htmlObj=$(html);
-		jQuery('#overlay').fadeIn(500).fadeIn(200,function(){
-			jQuery('#overlay-image-container').html(htmlObj).fadeIn(400);	
-			jQuery('#overlay,#overlay-image').on('click',function(e){
+		jQuery('#overlay').fadeIn(500,function(){
+			jQuery('#overlay-image-container').html(htmlObj).fadeIn(400);
+			jQuery('#overlay,#overlay-image').off('click.overlay').on('click.overlay',function(e){
 				jQuery('#overlay').hide();
 				jQuery('#overlay-image-container').hide();
 			});
 			jQuery('#prev-img-btn').on('click',function(e){
 				e.stopPropagation();
-				if (index==0){index=lastIndex;} else {{index--;}}
+				if (index==0){index=lastIndex;} else {index--;}
 				loadImage(index);
 			});
 			jQuery('#next-img-btn').on('click',function(e){
 				e.stopPropagation();
-				if (index>=lastIndex){index=0;} else {{index++;}}
+				if (index>=lastIndex){index=0;} else {index++;}
 				loadImage(index);
 			});
 		});
@@ -379,16 +363,6 @@ jQuery(document).ready(function(){
 		}
 	});
 
-/** JS-BUTTONS **/
-	initJsButtonEvents();
-	function initJsButtonEvents(){
-		jQuery('.js-button').unbind('click');
-		jQuery('.js-button').on('click',function(e){
-			var idCmps=jQuery(this).attr('id').split('-');
-			var cmd=idCmps.pop(),containerId=idCmps.pop(),method=idCmps.pop();
-		});
-	}
-
 /** CANVAS INTERACTIVITY **/
 	initDraggable();
 	function initDraggable(){
@@ -401,8 +375,6 @@ jQuery(document).ready(function(){
 				jQuery(this).draggable({
 					containment:'parent',
 					grid:[5,5],
-					start: function(){},
-					drag: function(){},
 					stop: function(){
 						let top=5*Math.round(parseInt(jQuery(this).css('top'))/5);
 						let left=5*Math.round(parseInt(jQuery(this).css('left'))/5);
@@ -415,15 +387,10 @@ jQuery(document).ready(function(){
 						jQuery.ajax({
                             method:"POST",
                             url:'js.php',
-                            context:document.body,
                             data:arr,
                             dataType:"json"
-                        }).done(function(data){
-                            return data;
                         }).fail(function(data){
                             console.log(data);
-                        }).always(function(){
-                        
                         });
 					}
 				});
@@ -440,20 +407,19 @@ jQuery(document).ready(function(){
 				originalCss[dynamicStyleId]=jQuery(canvasElement).attr('style');
 			}
 			if (isBusyUDS[dynamicStyleId]==true){
-				return false;
+				// skip this element only, the others are still updated
+				return true;
 			}
 			isBusyUDS[dynamicStyleId]=true;
 			jQuery.ajax({
 				method:"POST",
 				url:'js.php',
-				context:document.body,
 				data:data,
 				dataType: "json"
 			}).done(function(data){
 				if (Object.hasOwn(data['arr'],"property")===false || Object.hasOwn(data['arr'],"value")===false){
 					jQuery('[dynamic-style-id='+dynamicStyleId+']').attr('style',originalCss[dynamicStyleId]);
 				} else {
-					console.log(data['arr']);
 					jQuery(canvasElement).css(data['arr']['property'],data['arr']['value']);
 				}
 			}).fail(function(data){
@@ -462,50 +428,46 @@ jQuery(document).ready(function(){
 				isBusyUDS[dynamicStyleId]=false;
 			});
 		});
-		
+
 	}
 
-/** USER ACTIONS **/
+/** USER ACTIONS on DataExplorer canvas elements **/
 	showUserActions();
 	function showUserActions(){
+		// only pages with canvas elements show user actions
+		if (jQuery("[class^='canvas-'][entry-id]").length===0){return;}
 		jQuery.ajax({
 			method:"POST",
 			url:'js.php',
-			context:document.body,
 		    data:{'function':'getUserActions'},
             dataType:"json"
         }).done(function(data){
 			jQuery('.user-action').remove();
-			var style='';
 			for(const [key,arr] of Object.entries(data['arr'])){
-				style="border:2px solid "+arr['color']+";";
-				jQuery('[entry-id='+arr['canvas-element']+']').append('<div class="user-action" style="'+style+'">'+arr['User']+'</div>');
+				// the user name is inserted as text, never as html
+				let userAction=jQuery('<div class="user-action"></div>').attr('style','border:2px solid '+arr['color']+';').text(arr['User']);
+				jQuery('[entry-id="'+arr['canvas-element']+'"]').append(userAction);
 			};
         }).fail(function(data){
 			jQuery('.user-action').remove();
 			console.log(data);
-		}).always(function(){
-			
 		});
 	}
 
 /** SYMBOL LOGIN FORM **/
 	addSymbolLoginEvents();
 	function addSymbolLoginEvents(){
-		jQuery('[id*=_loginSymbol]').unbind('click');
-		jQuery('[id*=_loginSymbol]').bind('click',loginSymbolClick);
-		jQuery('a.phrase-preview').unbind('click');
-		jQuery('a.phrase-preview').bind('click',clearPhrasePreview);
+		jQuery('[id*=_loginSymbol]').off('click').on('click',loginSymbolClick);
+		jQuery('a.phrase-preview').off('click').on('click',clearPhrasePreview);
 	}
 	function loginSymbolClick(){
 		let symbol=jQuery(this).html();
-		let symbolIds=jQuery(this).attr('id').split('_');
-		symbolId=symbolIds.shift();
+		let symbolId=jQuery(this).attr('id').split('_').shift();
 		jQuery(this).remove();
 		jQuery('div.phrase-preview').append(symbol);
 		if (Math.random()>0.5){addScrambledSymbol();}
-		addSymbol(symbolId)
-		if (Math.random()>0.5){addScrambledSymbol();}	
+		addSymbol(symbolId);
+		if (Math.random()>0.5){addScrambledSymbol();}
 	}
 	function clearPhrasePreview(){
 		jQuery('div.phrase-preview').html('');
@@ -524,38 +486,17 @@ jQuery(document).ready(function(){
 			if (Math.random()>0.5){
 				newSymbolId=newSymbolId+character;
 			} else {
-				newSymbolId=character+newSymbolId;	
+				newSymbolId=character+newSymbolId;
 			}
 		});
 		if (charArr.join('').localeCompare(newSymbolId)==0){return false;}
 		addSymbol(newSymbolId);
 	}
 
-/** DOWNLOAD **/
-    const xmlns = "http://www.w3.org/2000/xmlns/";
-    const xlinkns = "http://www.w3.org/1999/xlink";
-    const svgns = "http://www.w3.org/2000/svg";
-    function serialize(svg){
-        svg=svg.cloneNode(true);
-        const fragment=window.location.href+"#";
-        const walker = document.createTreeWalker(svg, NodeFilter.SHOW_ELEMENT);
-        while (walker.nextNode()){
-            for (const attr of walker.currentNode.attributes){
-                if (attr.value.includes(fragment)){
-                    attr.value = attr.value.replace(fragment,"#");
-                }
-            }
-        }
-        svg.setAttributeNS(xmlns, "xmlns", svgns);
-        svg.setAttributeNS(xmlns, "xmlns:xlink", xlinkns);
-        const serializer = new window.XMLSerializer;
-        const string = serializer.serializeToString(svg);
-        return new Blob([string], {type: "image/svg+xml"});
-    };
-
 /** OPTION FILTER **/
+    addFilter();
     function addFilter(){
-        jQuery('.filter').on('keyup',function(e){
+        jQuery('.filter').off('keyup.filter').on('keyup.filter',function(e){
             var selectId=jQuery(this).attr('id').split('-').pop(),filterText=jQuery(this).val().toUpperCase(),count=0;
             jQuery('#'+selectId).children('option').each(function(i){
                 if (jQuery(this).html().toUpperCase().indexOf(filterText)===-1){
@@ -568,7 +509,6 @@ jQuery(document).ready(function(){
             jQuery('#count-'+selectId).html(count);
         });
     }
-    addFilter();
 
 /** MISC-HELPERS **/
 	let heartbeats=0;
@@ -588,12 +528,12 @@ jQuery(document).ready(function(){
 			showUserActions();
 		}
 	})();
-	markChages();
-	function markChages(){
-		jQuery('input[type=text],input[type=email],input[type=tel],input[type=password],textarea').on('keypress',function(e){
+	markChanges();
+	function markChanges(){
+		jQuery('input[type=text],input[type=email],input[type=tel],input[type=password],textarea').off('keypress.markChanges').on('keypress.markChanges',function(e){
 			jQuery(this).parent().parent().filter('tr').css({'background-color':'var(--attentionColorTransparent)'});
 		});
-		jQuery('select,input[type=date],input[type=datetime-local]').on('change',function(e){
+		jQuery('select,input[type=date],input[type=datetime-local]').off('change.markChanges').on('change.markChanges',function(e){
 			jQuery(this).parent().parent().filter('tr').css({'background-color':'var(--attentionColorTransparent)'});
 		});
 	}
@@ -601,12 +541,12 @@ jQuery(document).ready(function(){
 	jQuery('[id=js-refresh]').on('click',function(event){
 		event.preventDefault();
 		addSafetyCoverEvent();
+		initTriggerIds();
 		addEmojiEvent();
 		addSymbolLoginEvents();
 		loadImageData();
-		initJsButtonEvents();
 		addFilter();
-		markChages();
+		markChanges();
 	});
 
 	animateBackground('swing');
@@ -622,9 +562,9 @@ jQuery(document).ready(function(){
 			animateBackground('linear');
 		});
 	}
-	showBackgroundInfo()
+	showBackgroundInfo();
 	function showBackgroundInfo(){
 		jQuery('p.bg-media').fadeIn(1000);
 	}
-	
+
 });

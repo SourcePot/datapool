@@ -216,8 +216,7 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
             if ($worksheet===FALSE){
                 $result=$this->mapEntry($base,$sourceEntry,$result,$testRun,$callingElement);
             } else {
-                $iteratorClass=$sourceEntry['Params']['File']['SpreadsheetIteratorClass'];
-                $iteratorMethod=$sourceEntry['Params']['File']['SpreadsheetIteratorMethod'];
+                [$iteratorClass,$iteratorMethod]=$this->oc['SourcePot\Datapool\Tools\XLStools']->getIteratorClassMethod($sourceEntry);
                 if (empty($this->oc[$iteratorClass])){
                     // iterator class does not exist
                 } else {
@@ -358,4 +357,4 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
     }
 
 }
-?>
+?>  

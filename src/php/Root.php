@@ -403,7 +403,7 @@ final class Root{
             // job Processing
             $loadAvg=$this->getLoadAvg();
             $loadAvgThreshold=self::JOB_AVERAGE_LOAD_THRESHOLD_MULTIPLIER*$loadAvg['avg'];
-            if ($loadAvg['Load [%]']<$loadAvgThreshold || $loadAvg['Load [%]']===0){
+            if ($loadAvg['Load [%]']<$loadAvgThreshold || $loadAvg['Load [%]']==0){
                 $arr=$this->oc['SourcePot\Datapool\Foundation\Job']->trigger($arr);
             } else {
                 $arr['page html']='Job skipped due to high server load (threshold='.round($loadAvgThreshold).')...';
@@ -438,7 +438,7 @@ final class Root{
     {
         $replacements=['{{nonce}}'=>$this->getNonce(FALSE)];
         foreach(['img-src','frame-src','style-src-elem','script-src'] as $needle){
-            $replacements['{{'.$needle.'}}']=implode(' ',(\SourcePot\Datapool\Foundation\Backbone::EXTERNAL_SOURCES[$needle]??[]));
+            $replacements['{{'.$needle.'}}']=implode(' ',(\SourcePot\Datapool\Foundation\Backbone::CSP_SOURCES[$needle]??[]));
         }
         foreach(self::HTTP_HEADER as $headerLine){
             foreach($replacements as $needle=>$replacement){

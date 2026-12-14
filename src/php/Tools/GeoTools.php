@@ -16,6 +16,7 @@ class GeoTools{
 
     private const INIT_MAP_LOCATION='48.1520963,11.5111696,4';   // lat,lon,zoom
     private const MAX_LOCATION_AGE=120;
+    private const NOMINATIM_TIMEOUT=8;   // seconds per OpenStreetMap (Nominatim) request, address search and reverse lookup
     private const MISSING_PERMISSION_ELEMENT=[
         'tag'=>'p',
         'element-content'=>'OpenStreetMap permission missing! Adjust data protection / cookie settings on the start page (Home) to enable OpenStreetMap on this page.',
@@ -110,7 +111,7 @@ class GeoTools{
                 'headers'=>['Accept'=>'application/xml','Content-Type'=>'text/plain'],
                 'query'=>$entry['Params']['Geo']
             ];
-            $client = new \GuzzleHttp\Client(['headers'=>['Referer'=>$this->referrer],'base_uri'=>'https://nominatim.openstreetmap.org']);
+            $client = new \GuzzleHttp\Client(['headers'=>['Referer'=>$this->referrer],'base_uri'=>'https://nominatim.openstreetmap.org','connect_timeout'=>self::NOMINATIM_TIMEOUT,'timeout'=>self::NOMINATIM_TIMEOUT]);
             try{
                 $response=$client->request('GET','/reverse',$options);
                 $response=$this->oc['SourcePot\Datapool\Tools\MiscTools']->xml2arr($response->getBody()->getContents());
@@ -136,41 +137,141 @@ class GeoTools{
         return $entry;
     }
     
+    /**
+    * Looks up the position (Params|Geo) of the entry's address (Content|Address or Content|Location/Destination) on OpenStreetMap.
+    * - The lookup only runs when the address has changed since the last lookup (OpenStreetMap usage policy).
+    * - If the structured search finds nothing, a free-text search including country and company is tried.
+    * - If the address is not found or removed, a position from an earlier address lookup is removed and Params|Location lookup records the result.
+    *   Positions from other sources, e.g. photo GPS data, are never removed.
+    * - If OpenStreetMap can't be reached, the entry is not changed and the lookup is repeated with the next save.
+    */
     public function address2location(array $entry,bool $isDebugging=FALSE):array
     {
         $debugArr=['entry_in'=>$entry];
-        if (!empty($entry['Content']['Address'])){
+        if (!empty($entry['Content']['Address']) && is_array($entry['Content']['Address'])){
             $address=$entry['Content']['Address'];
-        } else if (!empty($entry['Content']['Location/Destination'])){
+        } else if (isset($entry['Content']['Location/Destination']) && is_array($entry['Content']['Location/Destination'])){
             $address=$entry['Content']['Location/Destination'];
         } else {
-            $address=[];
+            return $entry;
         }
-        $debugArr['address']=$address;
-        if ($this->permitted['OpenStreetMap'] && !empty($address)){
-            $query=$this->getRequestAddress($address);
-            $debugArr['query']=$query;
-            $options=['headers'=>[],'query'=>$query];
-            try{
-                $client = new \GuzzleHttp\Client(['headers'=>['Referer'=>$this->referrer],'base_uri'=>'https://nominatim.openstreetmap.org']);
-                $response=$client->request('GET','/search',$options);
-                $response=$response->getBody()->getContents();
-                $response=$this->oc['SourcePot\Datapool\Tools\MiscTools']->json2arr($response);
-            } catch (\Exception $e){
-                $response=['method'=>__FUNCTION__,'exception'=>$e->getMessage()];
-                $this->oc['logger']->log('notice','Method "{method}" failed with {exception}',$response);
-            }
-            $debugArr['response']=$response;
-            if (isset($response['0'])){
-                $entry['Params']['Geo']=$response['0'];
-                $entry['Params']['Address']=$address;
-                $debugArr['entry_out']=$entry;
-            }
+        if (!$this->permitted['OpenStreetMap']){
+            return $entry;
         }
+        $lookupKey=$this->addressLookupKey($address);
+        $lastLookup=(is_array($entry['Params']['Location lookup']??NULL))?$entry['Params']['Location lookup']:[];
+        if (isset($lastLookup['Query'])){
+            $lastKey=$lastLookup['Query'];
+        } else if (is_array($entry['Params']['Address']??NULL)){
+            // entries looked up before "Location lookup" was introduced
+            $lastKey=$this->addressLookupKey($entry['Params']['Address']);
+        } else {
+            $lastKey=NULL;
+        }
+        $hasPosition=!empty($entry['Params']['Geo']['lat']);
+        if ($lookupKey===$lastKey && ($hasPosition || ($lastLookup['Status']??'')==='not found')){
+            // address unchanged
+            return $entry;
+        }
+        if ($lookupKey===''){
+            // address removed
+            if (empty($lastKey)){return $entry;}
+            if ($this->isLookedUpPosition($entry)){
+                $entry['Params']['Geo']=$entry['Params']['Address']=NULL;
+            }
+            $entry['Params']['Location lookup']=NULL;
+            return $entry;
+        }
+        // structured search and free-text search (incl. country and company)
+        // without street but with company, the free-text search goes first: the structured search would only find the town
+        $searches=[];
+        $query=$this->getRequestAddress($address);
+        if (!empty($query)){$searches['structured']=$query;}
+        $freeTextSearch=['free text'=>['q'=>$this->getFreeTextAddress($address),'format'=>'json']];
+        if (trim(strval($address['Street']??''))==='' && trim(strval($address['Company']??''))!==''){
+            $searches=$freeTextSearch+$searches;
+        } else {
+            $searches=$searches+$freeTextSearch;
+        }
+        $debugArr['searches']=$searches;
+        $result=[];
+        $isFirstSearch=TRUE;
+        foreach($searches as $search){
+            if (!$isFirstSearch){
+                // OpenStreetMap usage policy: max. 1 request per second
+                usleep(1000000);
+            }
+            $isFirstSearch=FALSE;
+            $result=$this->nominatimSearch($search);
+            if ($result!==[]){break;}
+        }
+        $debugArr['response']=$result;
+        if ($result===FALSE){
+            // OpenStreetMap not reachable (logged by nominatimSearch), keep the entry as it is and try again with the next save
+        } else if (empty($result)){
+            if ($this->isLookedUpPosition($entry)){
+                $entry['Params']['Geo']=$entry['Params']['Address']=NULL;
+            }
+            $entry['Params']['Location lookup']=['Query'=>$lookupKey,'Status'=>'not found','Timestamp'=>time()];
+            $this->oc['logger']->log('notice','Address "{address}" not found on OpenStreetMap, please check the spelling.',['address'=>$this->getFreeTextAddress($address)]);
+        } else {
+            $entry['Params']['Geo']=$result;
+            $entry['Params']['Address']=$address;
+            $entry['Params']['Location lookup']=['Query'=>$lookupKey,'Status'=>'found','Timestamp'=>time()];
+        }
+        $debugArr['entry_out']=$entry;
         if ($isDebugging){
             $this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2file($debugArr);
         }
-        return $entry;    
+        return $entry;
+    }
+
+    /**
+    * @return array|bool The first search result, [] if nothing was found or FALSE if the request failed.
+    */
+    private function nominatimSearch(array $query):array|bool
+    {
+        try{
+            $client=new \GuzzleHttp\Client(['headers'=>['Referer'=>$this->referrer],'base_uri'=>'https://nominatim.openstreetmap.org','connect_timeout'=>self::NOMINATIM_TIMEOUT,'timeout'=>self::NOMINATIM_TIMEOUT]);
+            $response=$client->request('GET','/search',['headers'=>[],'query'=>$query]);
+            $response=$this->oc['SourcePot\Datapool\Tools\MiscTools']->json2arr($response->getBody()->getContents());
+        } catch (\Exception $e){
+            $this->oc['logger']->log('notice','Method "{method}" failed with {exception}',['method'=>__FUNCTION__,'exception'=>$e->getMessage()]);
+            return FALSE;
+        }
+        return (is_array($response) && isset($response[0]) && is_array($response[0]))?$response[0]:[];
+    }
+
+    /**
+    * @return string The address fields relevant for the lookup, used to detect address changes. Empty if the address is empty.
+    */
+    private function addressLookupKey(array $address):string
+    {
+        $parts=[];
+        foreach(['Company','Street','House number','Zip','Town','State','Country'] as $key){
+            $parts[]=trim(strval($address[$key]??''));
+        }
+        return (implode('',$parts)==='')?'':implode('|',$parts);
+    }
+
+    private function getFreeTextAddress(array $address):string
+    {
+        $value=fn($key)=>trim(strval($address[$key]??''));
+        $parts=[];
+        if ($value('Street')===''){
+            // without street the company might be the only hint, e.g. "Deutsches Museum"
+            $parts[]=$value('Company');
+        }
+        $parts[]=trim($value('Street').' '.$value('House number'));
+        $parts[]=trim($value('Zip').' '.$value('Town'));
+        $parts[]=$value('State');
+        $parts[]=$value('Country');
+        return implode(', ',array_filter($parts,fn($part)=>$part!==''));
+    }
+
+    private function isLookedUpPosition(array $entry):bool
+    {
+        return isset($entry['Params']['Geo']['place_id']) || isset($entry['Params']['Geo']['osm_id']);
     }
     
     public function normalizeAddress(array $address):array
@@ -226,6 +327,9 @@ class GeoTools{
         }
         $entry=$arr['selector'];
         if (empty($entry['Params']['Geo']['lat'])){
+            if (($entry['Params']['Location lookup']['Status']??'')==='not found'){
+                $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','element-content'=>'Address not found on OpenStreetMap, please check the spelling.','keep-element-content'=>TRUE,'style'=>['color'=>'#c00','padding'=>'0.5rem']]);
+            }
             return $arr;
         }
         $entry['Params']['Geo']['lat']=floatval($entry['Params']['Geo']['lat']);

@@ -232,9 +232,9 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 if ($requestCounter>=self::MAX_REQUEST_COUNT_PER_RUN){break;}
                 sleep(1);
             } else {
-                $iteratorClass=$sourceEntry['Params']['File']['SpreadsheetIteratorClass'];
-                $iteratorMethod=$sourceEntry['Params']['File']['SpreadsheetIteratorMethod'];
-                foreach($this->oc[$iteratorClass]->$iteratorMethod($sourceEntry,$sourceEntry['Params']['File']['Extension']) as $rowIndex=>$rowArr){
+                [$iteratorClass,$iteratorMethod]=$this->oc['SourcePot\Datapool\Tools\XLStools']->getIteratorClassMethod($sourceEntry);
+                // 0 = first worksheet
+                foreach($this->oc[$iteratorClass]->$iteratorMethod($sourceEntry,0) as $rowIndex=>$rowArr){
                     $idStoreId=$sourceEntry['EntryId'].'_'.$rowIndex;
                     if ($this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreHasId($callingElement['EntryId'],$idStoreId)){
                         $result['Statistics']['Itmes already processed and skipped']['value']++;
