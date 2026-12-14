@@ -30,7 +30,7 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
     private $entryTable='';
     private $entryTemplate=[
         'Read'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_MEMBER_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
-        'Write'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_CONTENTADMIN_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
+        'Write'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_CONTENTADMIN_R','Description'=>'This is the entry specific Write access setting. It is a bit-array.'],
     ];
 
     public function __construct($oc)
@@ -42,12 +42,12 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
         $this->settingsCookie=$this->refreshSettingsCookie();
     }
 
-    Public function loadOc(array $oc):void
+    public function loadOc(array $oc):void
     {
         $this->oc=$oc;
     }
 
-    public function init()
+    public function init():void
     {
         $this->entryTemplate=$this->oc['SourcePot\Datapool\Foundation\Database']->getEntryTemplateCreateTable($this->entryTable,__CLASS__);
     }
@@ -86,39 +86,49 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
         return $this->permissionsCookie[$key]??FALSE;
     }
 
-    private function getPermissionsCookieInitialValues():array
+    private function cookieOptions():array
     {
-        $values=[];
-        foreach(self::PERMISSIONS_COOKIE as $name=>$definition){
-            $values[$name]=$definition['initialSetting'];
-        }
-        return $values;    
-    }
-
-    private function getPermissionsCookie()
-    {
-        return json_decode($_COOKIE["dataprotection"]??'',TRUE)?:[];
-    }
-    
-    private function refreshPermissionsCookie():array
-    {
-        $values=json_decode($_COOKIE["dataprotection"]??'',TRUE)?:$this->getPermissionsCookieInitialValues();
-        return $this->setPermissionsCookie($values);
-    }
-    
-    private function setPermissionsCookie(array $values=[]):array
-    {
-        $values=$values?:$this->getPermissionsCookieInitialValues();
-        $cookieValue=json_encode($values);
-        $cookieOptions=[
-            'expires'=>time()+self::COOKIE_LIFETIME, 
-            'path'=>'/', 
+        return [
+            'expires'=>time()+self::COOKIE_LIFETIME,
+            'path'=>'/',
             'domain'=>'',
-            'secure' => isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on',
+            'secure'=>isset($_SERVER['HTTPS']) && $_SERVER['HTTPS']==='on',
             'httponly'=>TRUE,
             'samesite'=>'Strict', // None || Lax  || Strict
         ];
-        if (setcookie('dataprotection',$cookieValue,$cookieOptions)){
+    }
+
+    /**
+    * Returns the decoded cookie, or an empty array if the cookie is missing or damaged
+    */
+    private function decodeCookie(string $name):array
+    {
+        $values=json_decode(strval($_COOKIE[$name]??''),TRUE);
+        return (is_array($values))?$values:[];
+    }
+
+    /**
+    * Returns valid permissions: known names with boolean values only, disabled permissions always keep their initial setting
+    */
+    private function validPermissions(array $values):array
+    {
+        $permissions=[];
+        foreach(self::PERMISSIONS_COOKIE as $name=>$definition){
+            $value=$values[$name]??NULL;
+            $permissions[$name]=($definition['disabled'] || !is_bool($value))?$definition['initialSetting']:$value;
+        }
+        return $permissions;
+    }
+
+    private function refreshPermissionsCookie():array
+    {
+        return $this->setPermissionsCookie($this->decodeCookie('dataprotection'));
+    }
+
+    private function setPermissionsCookie(array $values):array
+    {
+        $values=$this->validPermissions($values);
+        if (setcookie('dataprotection',json_encode($values),$this->cookieOptions())){
             return $values;
         } else {
             return [];
@@ -128,11 +138,11 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
     public function permissionsCookieForm(array $arr):array
     {
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__];
-        $values=$this->getPermissionsCookie();
         // process form
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,__FUNCTION__);
-        if (!empty($formData['cmd'])){
-            $name=key($formData['cmd']);
+        $name=strval(key($formData['cmd']));
+        if (isset(self::PERMISSIONS_COOKIE[$name]) && empty(self::PERMISSIONS_COOKIE[$name]['disabled'])){
+            $values=$this->permissionsCookie;
             $values[$name]=boolval(key($formData['cmd'][$name]));
             if (headers_sent()){
                 $this->oc['logger']->log('notice','{class}&rarr;{function}() failed to set cookie. Header was sent already',$context);
@@ -141,6 +151,8 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
                 if (empty($values)){
                     $this->oc['logger']->log('notice','{class}&rarr;{function}() permissions cookie update failed.',$context);
                 } else {
+                    // the new permissions apply to the rest of this request too
+                    $this->permissionsCookie=$values;
                     $this->oc['logger']->log('info','{class}&rarr;{function}() permissions cookie updated.',$context);
                 }
             }
@@ -148,13 +160,13 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
         // compile html
         $matrix=[];
         foreach(self::PERMISSIONS_COOKIE as $name=>$definition){
-            $value=$values[$name]??$definition['initialSetting'];
-            $btn=['tag'=>'input','type'=>'submit','key'=>[$name,(boolval($value)?0:1)],'value'=>(boolval($value)?'TRUE':'FALSE'),'style'=>['line-height'=>'2rem'],'class'=>(boolval($value)?'status-on':'status-off'),'excontainer'=>TRUE,'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'disabled'=>self::PERMISSIONS_COOKIE[$name]['disabled']];
-            $description=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>$name,'style'=>['clear'=>'both','font-weight'=>'bold','padding-top'=>'1rem ']]);
-            $description.=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'p','element-content'=>self::PERMISSIONS_COOKIE[$name]['description'],'keep-element-content'=>TRUE,'style'=>['padding-bottom'=>'1rem ']]);
+            $value=boolval($this->permissionsCookie[$name]??$definition['initialSetting']);
+            $btn=['tag'=>'input','type'=>'submit','key'=>[$name,($value?0:1)],'value'=>($value?'TRUE':'FALSE'),'style'=>['line-height'=>'2rem'],'class'=>($value?'status-on':'status-off'),'excontainer'=>TRUE,'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'disabled'=>$definition['disabled']];
+            $description=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','element-content'=>$name,'style'=>['clear'=>'both','font-weight'=>'bold','padding-top'=>'1rem']]);
+            $description.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','element-content'=>$definition['description'],'keep-element-content'=>TRUE,'style'=>['padding-bottom'=>'1rem']]);
             $matrix[$name]=['Permitted'=>$btn,'Description'=>$description];
         }
-        $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h1','element-content'=>'Cookies and permissions','id'=>'cookies','keep-element-content'=>TRUE]);
+        $arr['html']=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'h1','element-content'=>'Cookies and permissions','id'=>'cookies','keep-element-content'=>TRUE]);
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'keep-element-content'=>TRUE,'hideKeys'=>TRUE,'hideHeader'=>FALSE,'style'=>['border'=>'none']]);
         return $arr;
     }
@@ -163,34 +175,24 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
      * 
      */
 
-    private function setSettingsCookieValue(string $cookieValue):bool
+    private function setSettingsCookieValue(array $settings):bool
     {
-        $cookieOptions=[
-            'expires'=>time()+self::COOKIE_LIFETIME, 
-            'path'=>'/', 
-            'domain'=>'',
-            'secure'=>isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on',
-            'httponly'=>TRUE,
-            'samesite'=>'Strict', // None || Lax  || Strict
-        ];
-        return setcookie('settings',$cookieValue,$cookieOptions);
+        return setcookie('settings',json_encode($settings),$this->cookieOptions());
     }
 
     private function refreshSettingsCookie():array
     {
-        $cookieValue=$_COOKIE["settings"]??'[]';
-        $this->setSettingsCookieValue($cookieValue);
-        return json_decode($cookieValue,TRUE);
+        $settings=$this->decodeCookie('settings');
+        $this->setSettingsCookieValue($settings);
+        return $settings;
     }
 
     public function setSettingsCookie(string $key,$value):array
     {
-        $settings=json_decode(($_COOKIE["settings"]??''),TRUE);
-        $settings[$key]=$value;
-        $cookieValue=json_encode($settings);
-        $this->setSettingsCookieValue($cookieValue);
-        $this->settingsCookie=$settings;
-        return $settings;
+        // start from the current settings, so several changes within one request are all kept
+        $this->settingsCookie[$key]=$value;
+        $this->setSettingsCookieValue($this->settingsCookie);
+        return $this->settingsCookie;
     }
 
     public function getSettingsCookieValue(string|bool $key)
@@ -204,13 +206,13 @@ class Cookies implements \SourcePot\Datapool\Interfaces\App{
 
     public function settingsCookieForm(array $arr):array
     {
-        $settings=$this->getSettingsCookieValue(FALSE);
-        // compile html
+        // compile html, the cookie content comes from the browser and is escaped
         $matrix=[];
-        foreach($settings as $name=>$value){
-            $matrix['<b>'.$name.'</b>']=['Value'=>$value];
+        foreach($this->getSettingsCookieValue(FALSE) as $name=>$value){
+            $value=(is_array($value))?json_encode($value):strval($value);
+            $matrix['<b>'.htmlspecialchars(strval($name),ENT_QUOTES,'UTF-8').'</b>']=['Value'=>htmlspecialchars($value,ENT_QUOTES,'UTF-8')];
         }
-        $arr['html']=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->element(['tag'=>'h1','element-content'=>'Your settings-cookie','id'=>'settings-cookies','keep-element-content'=>TRUE]);
+        $arr['html']=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'h1','element-content'=>'Your settings-cookie','id'=>'settings-cookies','keep-element-content'=>TRUE]);
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'keep-element-content'=>TRUE,'hideKeys'=>FALSE,'hideHeader'=>FALSE,'style'=>['border'=>'none']]);
         return $arr;
     }
