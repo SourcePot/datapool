@@ -403,7 +403,7 @@ final class Root{
             // job Processing
             $loadAvg=$this->getLoadAvg();
             $loadAvgThreshold=self::JOB_AVERAGE_LOAD_THRESHOLD_MULTIPLIER*$loadAvg['avg'];
-            if ($loadAvg['Load [%]']<$loadAvgThreshold || $loadAvg['Load [%]']===0){
+            if ($loadAvg['Load [%]']<$loadAvgThreshold || $loadAvg['Load [%]']==0){
                 $arr=$this->oc['SourcePot\Datapool\Foundation\Job']->trigger($arr);
             } else {
                 $arr['page html']='Job skipped due to high server load (threshold='.round($loadAvgThreshold).')...';
