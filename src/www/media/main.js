@@ -335,10 +335,7 @@ jQuery(document).ready(function(){
 		let htmlObj=$(html);
 		jQuery('#overlay').fadeIn(500,function(){
 			jQuery('#overlay-image-container').html(htmlObj).fadeIn(400);
-			jQuery('#overlay,#overlay-image').off('click.overlay').on('click.overlay',function(e){
-				jQuery('#overlay').hide();
-				jQuery('#overlay-image-container').hide();
-			});
+			jQuery('#overlay,#overlay-image').off('click.overlay').on('click.overlay',closeImageOverlay);
 			jQuery('#prev-img-btn').on('click',function(e){
 				e.stopPropagation();
 				if (index==0){index=lastIndex;} else {index--;}
@@ -351,8 +348,17 @@ jQuery(document).ready(function(){
 			});
 		});
 	}
+	function closeImageOverlay(){
+		jQuery('#overlay').hide();
+		jQuery('#overlay-image-container').hide();
+	}
+	// keyboard: arrow keys browse the images, Escape closes the overlay
 	document.addEventListener("keydown",function(e){
-		if (e.key=="ArrowLeft"){
+		if (e.key=="Escape"){
+			if (jQuery('#overlay').is(":visible")){
+				closeImageOverlay();
+			}
+		} else if (e.key=="ArrowLeft"){
 			if (jQuery('#overlay').is(":visible")){
 				jQuery('#prev-img-btn').click();
 			}
