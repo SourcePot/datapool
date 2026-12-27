@@ -291,6 +291,14 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         return $this->addStatistic('deleted files',0);
     }
 
+    /**
+    * Discards any buffered output, e.g. white space or warnings, which would otherwise corrupt a file download.
+    */
+    public function clearOutputBuffer():void
+    {
+        while (ob_get_level()>0 && ob_end_clean()){}
+    }
+
     public function entry2fileDownload(array $entry):void
     {
         if (empty($entry['EntryId'])){
@@ -319,6 +327,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                 $entry['Params']['File']['Name'].='.'.$entry['Params']['File']['Extension'];
                 $this->oc['logger']->log('notice','"{function}" file extension added to filename {fileName}',['function'=>__FUNCTION__,'fileName'=>$entry['Params']['File']['Name']]);
             }
+            $this->clearOutputBuffer();
             header('Content-Type: application/'.$entry['Params']['File']['Extension']);
             header('Content-Disposition: attachment; filename="'.$entry['Params']['File']['Name'].'"');
             header('Content-Length: '.fileSize($fileForDownload));
@@ -843,6 +852,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         $dumpFile=$this->exportEntries($selectors,$isSystemCall,$maxAttachedFilesize);
         if (is_file($dumpFile)){
             if (empty($fileName)){$fileName=basename($dumpFile);}
+            $this->clearOutputBuffer();
             header('Content-Type: application/zip');
             header('Content-Disposition: attachment; filename="'.$fileName.'"');
             header('Content-Length: '.filesize($dumpFile));
@@ -904,6 +914,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         if (isset($formData['cmd']['download'])){
             $file=$GLOBALS['dirs']['logging'].key($formData['cmd']['download']);
             $pathinfo=pathinfo($file);
+            $this->clearOutputBuffer();
             header('Content-Type: text/'.$pathinfo['extension']);
             header('Content-Disposition: attachment; filename="'.$pathinfo['basename'].'"');
             header('Content-Length: '.fileSize($file));
