@@ -409,6 +409,7 @@ class XLStools{
         if (isset($formData['cmd']['download'])){
             $file2download=key($formData['cmd']['download']);
             if ($this->oc['SourcePot\Datapool\Foundation\Filespace']->isPrivatTmpDirFile($file2download)){
+                $this->oc['SourcePot\Datapool\Foundation\Filespace']->clearOutputBuffer();
                 header('Content-Type: '.self::MIME_MAP[$pathParts['extension']]);
                 header('Content-Disposition: attachment; filename="'.$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime().'_matrix.'.$pathParts['extension'].'"');
                 header('Content-Length: '.fileSize($file2download));

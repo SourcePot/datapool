@@ -160,7 +160,7 @@ class CanvasProcessing implements \SourcePot\Datapool\Interfaces\Processor{
         return $result??['Notice'=>'No canvas processing element found for '.$class];
     }
     
-    public function runCanvasProcessing(array $callingElement,bool $isTestRun=TRUE):array
+    public function runCanvasProcessing(array $callingElement,bool|int $isTestRun=TRUE):array
     {
         $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$isTestRun);
         // get rules, i.e. canvas elements to process
@@ -189,7 +189,7 @@ class CanvasProcessing implements \SourcePot\Datapool\Interfaces\Processor{
         foreach($rules2process as $ruleId=>$canvasElement2process){
             $step=$this->oc['SourcePot\Datapool\Foundation\Database']->getOrderedListIndexFromEntryId(strval($ruleId));
             $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($canvasElement2process,TRUE);
-            $processor=$canvasElement['Content']['Widgets']['Processor'];
+            $processor=$canvasElement['Content']['Widgets']['Processor']??'';
             if (isset($this->oc[$processor])){
                 $result=$this->oc[$processor]->dataProcessor($canvasElement,$isTestRun?'test':'run');
                 if ($result['cntr']['incompleteRun']??FALSE){
