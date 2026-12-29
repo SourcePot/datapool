@@ -48,6 +48,9 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         'Owner'=>['type'=>'VARCHAR(100)','value'=>'{{Owner}}','Description'=>'This is the Owner\'s EntryId or SYSTEM. The Owner has Read and Write access.']
     ];
     
+    // is increased by executeStatement() if a statement failed
+    private $failedStatementCount=0;
+
     public function __construct(array $oc)
     {
         $this->oc=$oc;
@@ -472,6 +475,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         try{
             $stmtArr['stmt']->execute();
         } catch (\Exception $e){
+            $this->failedStatementCount++;
             $context=$stmtArr;
             $context['error']=$e->getMessage();
             $this->oc['logger']->log('critical','SQL execution for "{sqlSimulated}" triggered error: "{error}".',$context);
@@ -1061,11 +1065,18 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                 $context['fileError']=FALSE;
                 $sourceFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($sourceEntry);
                 $targetFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($targetEntry);
+                $backupFile='';
                 if (is_file($sourceFile) && !$isTestRun && empty($targetEntry['__BLACKHOLE__'])){
-                    try{
-                        $this->oc['SourcePot\Datapool\Foundation\Filespace']->addStatistic('inserted files',intval(copy($sourceFile,$targetFile)));
-                    } catch(\Exception $e){
-                        $context['fileError']=$e->getMessage();
+                    // keep the file of an existing target until the target is saved
+                    $hasTargetFile=is_file($targetFile);
+                    if ($hasTargetFile && rename($targetFile,$targetFile.'.bak')){
+                        $backupFile=$targetFile.'.bak';
+                    }
+                    if ($hasTargetFile && !$backupFile){
+                        $context['fileError']='existing target file is not writable';
+                    } else {
+                        $context['fileError']=$this->copyFileError($sourceFile,$targetFile);
+                        if ($context['fileError']){$this->restoreTargetFile($targetFile,$backupFile);}
                     }
                 }
                 // update entry and delete source file if source is not kept
@@ -1075,21 +1086,29 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                     $context['Name']=$targetEntry['Name'];
                     $context['sourceFile']=$sourceFile;
                     $context['action']=($keepSource)?'to copy':'to move';
-                    $this->oc['logger']->log('notice','Failed {action} file "{sourceFile}" with "{fileError}". The entry "{Name}" was not updated.',$context);     
+                    $this->oc['logger']->log('error','Failed {action} file "{sourceFile}" with "{fileError}". The entry "{Name}" was not updated.',$context);     
                 } else {
+                    $context['saveError']=FALSE;
                     if (!empty($targetEntry['__BLACKHOLE__'])){
                         // black hole -> target won't be created
                         $this->addStatistic('black hole',1);
                     } else {
                         // create target
-                        $targetEntry=$this->updateEntry($targetEntry,$isSystemCall);
+                        [$targetEntry,$context['saveError']]=$this->saveTargetEntry($targetEntry,$isSystemCall);
                     }
-                    if ($keepSource){
+                    if ($context['saveError']){
+                        // target was not saved -> never delete the source
+                        if (is_file($sourceFile)){$this->restoreTargetFile($targetFile,$backupFile);}
+                        $this->addStatistic('failed',1);
+                        $context+=['Name'=>$targetEntry['Name']??'','sourceTable'=>$sourceEntry['Source'],'sourceEntryId'=>$sourceEntry['EntryId']];
+                        $this->oc['logger']->log('error','Failed to save the target of entry "{Name}": {saveError}. The source entry "{sourceTable}", "{sourceEntryId}" was kept.',$context);
+                    } else if ($keepSource){
                         $context['copyAttachedFile']=TRUE;
                     } else {
                         $context['movedAttachedFile']=TRUE;
                         $this->deleteEntries(['Source'=>$sourceEntry['Source'],'EntryId'=>$sourceEntry['EntryId']],$isSystemCall);
                     }
+                    if ($backupFile && is_file($backupFile)){unlink($backupFile);}
                 }
             }
         } else {
@@ -1099,6 +1118,56 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         }
         $targetEntry[__FUNCTION__]=$context;
         return $targetEntry;
+    }
+
+    /**
+    * @return string|bool FALSE if the file was copied completely, the error message otherwise
+    */
+    private function copyFileError(string $sourceFile,string $targetFile):string|bool
+    {
+        try{
+            // copy() returns FALSE on failure, it does not throw an exception
+            $success=copy($sourceFile,$targetFile);
+            clearstatcache();
+            if (!$success || filesize($sourceFile)!==filesize($targetFile)){
+                return 'copying the file failed';
+            }
+        } catch(\Exception $e){
+            return $e->getMessage();
+        }
+        $this->oc['SourcePot\Datapool\Foundation\Filespace']->addStatistic('inserted files',1);
+        return FALSE;
+    }
+
+    private function restoreTargetFile(string $targetFile,string $backupFile):void
+    {
+        if (is_file($targetFile)){unlink($targetFile);}
+        if ($backupFile && is_file($backupFile)){rename($backupFile,$targetFile);}
+    }
+
+    /**
+    * @return array The entry and FALSE if the entry was saved or the error message otherwise
+    */
+    private function saveTargetEntry(array $targetEntry,bool $isSystemCall):array
+    {
+        $selector=['Source'=>$targetEntry['Source'],'EntryId'=>$targetEntry['EntryId']];
+        $failedStatementCount=$this->failedStatementCount;
+        try{
+            $existingEntry=$this->entryById($selector,TRUE);
+            if ($existingEntry && !$this->oc['SourcePot\Datapool\Foundation\Access']->access($existingEntry,'Write',[],$isSystemCall)){
+                return [$targetEntry,'no write access to the existing target entry'];
+            }
+            $savedEntry=$this->updateEntry($targetEntry,$isSystemCall);
+            if ($failedStatementCount!==$this->failedStatementCount){
+                return [$targetEntry,'database statement failed'];
+            }
+            if (empty($savedEntry) || empty($this->entryById($selector,TRUE))){
+                return [$targetEntry,'target entry is missing'];
+            }
+        } catch(\Exception $e){
+            return [$targetEntry,$e->getMessage()];
+        }
+        return [$savedEntry,FALSE];
     }
 
     public function removeFileFromEntry(array $entry,bool $isSystemCall=FALSE):array
