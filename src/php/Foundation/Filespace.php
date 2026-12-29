@@ -133,6 +133,8 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         }
     }
 
+    private $failedFileCount=0;
+
     public function resetStatistic():array
     {
         $_SESSION[__CLASS__]['Statistic']=['matched files'=>0,'updated files'=>0,'deleted files'=>0,'deleted dirs'=>0,'inserted files'=>0,'added dirs'=>0,'uploaded file'=>0];
@@ -538,17 +540,45 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         return $size;
     }
     
-    public function tryCopy(string $source,string $targetFile,int|bool $rights=FALSE):array
+    /**
+    * Copies a file. The copy is created under a temporary name first, i.e. an existing target file is only replaced by a complete copy.
+    *
+    * @return bool TRUE if the file was copied completely or FALSE otherwise
+    */
+    public function tryCopy(string $source,string $targetFile,int|bool $rights=FALSE):bool
     {
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'source'=>$source,'targetFile'=>$targetFile,'msg'=>'copying the file failed'];
+        $partFile=$targetFile.'.'.bin2hex(random_bytes(4)).'.part';
+        $success=FALSE;
         try{
-            $this->addStatistic('inserted files',intval(copy($source,$targetFile)));
-            if ($rights){
-                chmod($targetFile,$rights);
+            // copy() returns FALSE on failure, it does not throw an exception
+            $success=copy($source,$partFile);
+            clearstatcache();
+            $success=$success && filesize($source)===filesize($partFile);
+            if ($success && $rights){
+                chmod($partFile,$rights);
             }
+            $success=$success && rename($partFile,$targetFile);
         } catch(\Exception $e){
-            // Exception handling
+            $success=FALSE;
+            $context['msg']=$e->getMessage();
         }
-        return $this->getStatistic();
+        if ($success){
+            $this->addStatistic('inserted files',1);
+        } else {
+            if (is_file($partFile)){unlink($partFile);}
+            $this->failedFileCount++;
+            $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to copy "{source}" to "{targetFile}": {msg}',$context);
+        }
+        return $success;
+    }
+
+    /**
+    * @return int Number of files which could not be copied or saved since the start of the script. Compare the values before and after an import to detect a failure.
+    */
+    public function getFailedFileCount():int
+    {
+        return $this->failedFileCount;
     }
 
     public function abs2rel(string $file):string
@@ -595,6 +625,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         if ($success){
             $entry=$this->file2entry($file,$entry,$createOnlyIfMissing,$isSystemCall);
         } else {
+            $this->failedFileCount++;
             $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" moving uploaded file "{file}" failed, skipped this entry',$context);         
         }
         return $entry;
@@ -625,7 +656,8 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             $tmpDir=$this->getPrivatTmpDir();
             $entry['Params']['File']['Source']=$context['filename']=$tmpDir.$entry['fileName'];
             $context['bytes']=file_put_contents($entry['Params']['File']['Source'],$entry['fileContent']);
-            if ($context['bytes']===FALSE){
+            if ($context['bytes']===FALSE || $context['bytes']!==strlen(strval($entry['fileContent']))){
+                $this->failedFileCount++;
                 $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to create temporary file "{filename}", skipped this entry',$context);                 
             } else {
                 $entry=$this->file2entry($entry['Params']['File']['Source'],$entry,$noUpdateButCreateIfMissing,$isSystemCall);
@@ -652,6 +684,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             return $entry;
         }
         if (!is_file($file)){
+            $this->failedFileCount++;
             $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" called with invalid file handle "{file}", skipped this entry',$context);         
             return $entry;
         }
@@ -664,6 +697,12 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         } else {
             // single file handling
             $entry=$this->addFile2entry($entry,$file);
+            if (!empty($entry['addFile2entry']['fileError'])){
+                // the file is missing -> do not save the entry, an existing entry and its file stay unchanged
+                $context['fileError']=TRUE;
+                $entry[__FUNCTION__]=$context;
+                return $entry;
+            }
             // analyse pdf if any parser is selected
             if (!empty($entry['parserMethod'])){
                 $entry=$this->oc['SourcePot\Datapool\Tools\PdfTools']->attachments2arrSmalot($file,$entry);
@@ -673,7 +712,13 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             if (is_file($file)){
                 $entry['Params']['File']['Hash']=hash_file('sha256',$file);
             }
-            $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,$isSystemCall,$noUpdateButCreateIfMissing);
+            $failedStatementCount=$this->oc['SourcePot\Datapool\Foundation\Database']->getFailedStatementCount();
+            $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,$isSystemCall,$noUpdateButCreateIfMissing)?:[];
+            if (empty($entry) || $failedStatementCount!==$this->oc['SourcePot\Datapool\Foundation\Database']->getFailedStatementCount()){
+                $this->failedFileCount++;
+                $context['saveError']=TRUE;
+                $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to save the entry of file "{file}"',$context+['file'=>$file]);
+            }
         }
         $entry[__FUNCTION__]=$context;
         return $entry;
@@ -754,7 +799,11 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                     // is file
                     $entry['fileName']=preg_replace('/[^a-zäüößA-ZÄÜÖ0-9\.]+/','_',$fileName);
                     $entry['fileContent']=$zip->getFromIndex($i);
-                    if (!empty($entry['fileContent'])){
+                    if ($entry['fileContent']===FALSE){
+                        // e.g. damaged or encrypted archive
+                        $this->failedFileCount++;
+                        $zipStatistic['errors'][]='Failed to read "'.$fileName.'"';
+                    } else if (!empty($entry['fileContent'])){
                         $zipStatistic['files'][$i]=$entry['fileName'];
                         $entry['Name']=$entry['fileName'];
                         $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($entry,['Source','Group','Folder','Name'],'0','',FALSE);
@@ -766,7 +815,11 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             }
             $zip->close();
         } else {
+            $this->failedFileCount++;
             $zipStatistic['errors'][]='Failed to open zip archive';
+        }
+        if ($zipStatistic['errors']){
+            $this->oc['logger']->log('error','Processing zip-archive "{file}" failed: {errors}',['file'=>$file,'errors'=>implode(', ',$zipStatistic['errors'])]);
         }
         return $zipStatistic;
     }
@@ -820,10 +873,11 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         }
         $context['file']=$file;
         $context['targetFile']=$this->selector2file($entry,TRUE);
-        if ($this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($file,$context['targetFile'])){
+        if ($this->tryCopy($file,$context['targetFile'])){
             // success
             $context['steps'].=' | File '.$entry['Params']['File']['Name'].' copied to entry|';
         } else {
+            $context['fileError']=TRUE;
             $context['steps'].=' | Failed to copy file '.$entry['Params']['File']['Name'].' to entry|';
             $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" failed to copy "{file}" to "{targetFile}"',$context);
         }
@@ -899,7 +953,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
 
     public function importEntries(string $dumpFile,$orgFileName='',bool $isSystemCall=FALSE):array
     {
-        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0];
+        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0];
         $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
         $dir=$this->getPrivatTmpDir(__FUNCTION__);
         $zip = new \ZipArchive;
@@ -907,7 +961,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             $statistics['zip file count']=$zip->numFiles;
             $extracted=$zip->extractTo($dir);
             $zip->close();    
-            $statistics['zip extraction error']=intval($extracted);
+            $statistics['zip extraction error']=intval(!$extracted);
             $files=scandir($dir);
             foreach($files as $fileName){
                 // get entry and linked file
@@ -923,8 +977,12 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                 $sourceFile=$dir.$entry['Source'].'~'.$entry['EntryId'].'.file';
                 $targetFile=$this->selector2file($entry);
                 if (is_file($sourceFile)){
+                    if (!$this->tryCopy($sourceFile,$targetFile,0770)){
+                        // an existing entry and its file stay unchanged
+                        $statistics['attached files failed (entry skipped)']++;
+                        continue;
+                    }
                     $statistics['attached files added']++;
-                    $this->tryCopy($sourceFile,$targetFile,0770);
                 }
                 // update or insert entry
                 $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,$isSystemCall);
