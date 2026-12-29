@@ -17,6 +17,22 @@ class MediaTools{
     private const ICON_DEFAULT_SIZE=70;
     private const TMP_FILE_PERMISSIONS=0774;
     private const MD_STYLECLASS_TAGS=['h1','h2','h3','code','ul','ol','li','b','i','p'];
+
+    // html allowed in Markdown documents: tag => tag specific attributes, everything else is removed
+    private const MD_ALLOWED_TAGS=[
+        'h1'=>[],'h2'=>[],'h3'=>[],'h4'=>[],'h5'=>[],'h6'=>[],'p'=>[],'br'=>[],'hr'=>[],'div'=>[],'span'=>[],'blockquote'=>[],'pre'=>[],'code'=>[],
+        'b'=>[],'strong'=>[],'i'=>[],'em'=>[],'u'=>[],'s'=>[],'del'=>[],'ins'=>[],'mark'=>[],'small'=>[],'sub'=>[],'sup'=>[],'kbd'=>[],'abbr'=>[],'cite'=>[],'q'=>[],'center'=>[],
+        'ul'=>[],'ol'=>['start','type'],'li'=>['value'],'dl'=>[],'dt'=>[],'dd'=>[],'details'=>['open'],'summary'=>[],
+        'table'=>['border','cellpadding','cellspacing'],'caption'=>[],'thead'=>[],'tbody'=>[],'tfoot'=>[],'tr'=>[],'th'=>['colspan','rowspan','scope'],'td'=>['colspan','rowspan'],
+        'section'=>[],'article'=>[],'header'=>[],'footer'=>[],'figure'=>[],'figcaption'=>[],
+        'a'=>['href','target','download'],'img'=>['src','alt','loading'],
+        'video'=>['src','poster','controls','loop','muted','autoplay','playsinline','preload'],'audio'=>['src','controls','loop','muted','preload'],'source'=>['src','type'],
+        'object'=>['data','type'],'iframe'=>['src','allowfullscreen','loading'],
+    ];
+    private const MD_ALLOWED_ATTRIBUTES=['id','class','title','style','lang','dir','align','valign','width','height'];
+    private const MD_VOID_TAGS=['br','hr','img','source'];
+    // these tags are removed including their content, the content of all other tags which are not allowed is kept
+    private const MD_REMOVE_WITH_CONTENT=['script','style','template','noscript','svg','math','textarea','select','title','xmp','noembed','noframes','plaintext','embed','applet'];
     // style classes set by ExifTools::addOrientation() and the EXIF orientation they stand for
     private const STYLE_CLASS_ORIENTATION=['rotate0'=>1,'rotate0 flippedY'=>2,'rotate180'=>3,'rotate180 flippedY'=>4,'rotate90 flippedX'=>5,'rotate90'=>6,'rotate270 flippedX'=>7,'rotate270'=>8];
     
@@ -309,14 +325,123 @@ class MediaTools{
             $contentHtml=$this->oc['SourcePot\Datapool\Foundation\Element']->element($contentArr);
             $btnArr['cmd']='show';
         } else {
-            $md=str_replace('[[nonce]]',$this->oc['SourcePot\Datapool\Root']->getNonce(FALSE),$md);
             $contentHtml=\Michelf\Markdown::defaultTransform($md);
+            $contentHtml=$this->sanitizeHtml($contentHtml);
             $contentHtml=$this->oc['SourcePot\Datapool\Foundation\Element']->addclass2simpleTags($contentHtml,self::MD_STYLECLASS_TAGS,'md');
             $btnArr['cmd']='edit';
         }
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->btn($btnArr);
         $arr['html'].=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','element-content'=>$contentHtml,'keep-element-content'=>TRUE,'style'=>$arr['settings']['style']]);
         return $arr;
+    }
+
+    /**
+    * Rebuilds html from allowed tags and attributes only, i.e. scripts, event handlers, forms etc. are removed.
+    * Media tags don't need a nonce, the nonce is relevant for scripts and style elements only.
+    */
+    private function sanitizeHtml(string $html):string
+    {
+        $html='<!DOCTYPE html><html><head><meta charset="UTF-8"></head><body>'.$html.'</body></html>';
+        if (class_exists('\Dom\HTMLDocument')){
+            // PHP >=8.4, html5 parser
+            $doc=\Dom\HTMLDocument::createFromString($html,LIBXML_NOERROR,'UTF-8');
+        } else {
+            $doc=new \DOMDocument();
+            $doc->loadHTML($html,LIBXML_NOERROR|LIBXML_NOWARNING);
+        }
+        $body=$doc->getElementsByTagName('body')->item(0);
+        return ($body===NULL)?'':$this->sanitizeChildNodes($body);
+    }
+
+    private function sanitizeChildNodes($parent):string
+    {
+        $html='';
+        foreach($parent->childNodes as $node){
+            if ($node->nodeType===XML_TEXT_NODE || $node->nodeType===XML_CDATA_SECTION_NODE){
+                $html.=htmlspecialchars($node->nodeValue,ENT_NOQUOTES|ENT_SUBSTITUTE,'UTF-8');
+            }
+            if ($node->nodeType!==XML_ELEMENT_NODE){continue;}
+            $tag=strtolower($node->localName);
+            if (in_array($tag,self::MD_REMOVE_WITH_CONTENT,TRUE)){continue;}
+            $content=$this->sanitizeChildNodes($node);
+            $attributes=isset(self::MD_ALLOWED_TAGS[$tag])?$this->sanitizeAttributes($node,$tag):NULL;
+            if ($attributes===NULL){
+                $html.=$content;
+            } else {
+                $html.='<'.$tag.$attributes.'>'.(in_array($tag,self::MD_VOID_TAGS,TRUE)?'':($content.'</'.$tag.'>'));
+            }
+        }
+        return $html;
+    }
+
+    /**
+    * @return string|null Html-string of the allowed attributes or NULL if the tag must not be used
+    */
+    private function sanitizeAttributes($node,string $tag):?string
+    {
+        $attributes=[];
+        foreach($node->attributes as $attribute){
+            $name=strtolower($attribute->nodeName);
+            $value=$attribute->nodeValue;
+            if (!in_array($name,self::MD_ALLOWED_ATTRIBUTES,TRUE) && !in_array($name,self::MD_ALLOWED_TAGS[$tag],TRUE)){continue;}
+            if (in_array($name,['href','src','poster','data'],TRUE)){
+                $value=$this->sanitizeUrl($value,$tag);
+            } else if ($name==='style'){
+                $value=$this->sanitizeStyle($value);
+            } else if ($name==='id'){
+                // the prefix prevents conflicts with ids used by the web app
+                $value='md-'.$value;
+            }
+            if ($value!==NULL){$attributes[$name]=$value;}
+        }
+        if ($tag==='iframe'){
+            if (empty($attributes['src'])){return NULL;}
+            $attributes['sandbox']='allow-scripts allow-same-origin allow-popups';
+        } else if ($tag==='object'){
+            if (empty($attributes['data'])){return NULL;}
+            $attributes['type']='application/pdf';
+        } else if ($tag==='a' && isset($attributes['target'])){
+            $attributes['rel']='noopener noreferrer';
+        }
+        $html='';
+        foreach($attributes as $name=>$value){
+            $html.=' '.$name.'="'.htmlspecialchars($value,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'"';
+        }
+        return $html;
+    }
+
+    private function sanitizeUrl(string $url,string $tag):?string
+    {
+        // browsers ignore control characters and treat a backslash like a slash
+        $url=str_replace('\\','/',trim(preg_replace('/[\x00-\x1F\x7F]/','',$url)));
+        $scheme=preg_match('/^([^\/?#]*?):/',$url,$match)?strtolower(trim($match[1])):'';
+        $isLocal=($scheme==='' && strpos($url,'//')!==0);
+        if ($tag==='iframe'){
+            // only sources which are allowed by the Content-Security-Policy
+            foreach(\SourcePot\Datapool\Foundation\Backbone::CSP_SOURCES['frame-src']??[] as $source){
+                if (strpos($url,rtrim($source,'/').'/')===0){return $url;}
+            }
+            return NULL;
+        } else if ($tag==='object'){
+            return ($isLocal && preg_match('/^[^?#]+\.pdf([?#].*)?$/i',$url))?$url:NULL;
+        } else if ($tag==='a'){
+            if (strpos($url,'#')===0 && strlen($url)>1){return '#md-'.substr($url,1);}
+            return in_array($scheme,['','http','https','mailto','tel'],TRUE)?$url:NULL;
+        } else if ($tag==='img' && preg_match('/^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+\/=\s]+$/i',$url)){
+            return $url;
+        }
+        return in_array($scheme,['','http','https'],TRUE)?$url:NULL;
+    }
+
+    private function sanitizeStyle(string $style):?string
+    {
+        // content must not be placed on top of the web app
+        $declarations=[];
+        foreach(explode(';',$style) as $declaration){
+            if (trim($declaration)==='' || preg_match('/\\\\|\/\*|^\s*(position|z-index)\s*:/i',$declaration)){continue;}
+            $declarations[]=trim($declaration);
+        }
+        return empty($declarations)?NULL:implode(';',$declarations).';';
     }
 
     private function getVideoAudio(array $arr):array
