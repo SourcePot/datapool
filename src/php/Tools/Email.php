@@ -144,6 +144,13 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         return $this->entryTemplate;
     }
     
+    private $jobVarsOnError=NULL;
+
+    public function getJobVarsOnError():?array
+    {
+        return $this->jobVarsOnError;
+    }
+
     /**
     * Housekeeping method periodically executed by job.php (this script should be called once per minute through a CRON-job)
     * @param    string $vars Initial persistent data space
@@ -151,6 +158,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     */
     public function job(array $vars):array
     {
+        $savedInboxCount=count($vars['Inboxes']??[]);
         // one inbox per job run, the list is refilled when all inboxes are processed
         $vars['Inboxes']=array_values(array_filter($vars['Inboxes']??[],'is_string'));
         if (empty($vars['Inboxes'])){
@@ -162,6 +170,9 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $vars['Inboxes to process']=count($vars['Inboxes']);
         if (!empty($vars['Inboxes'])){
             $inboxId=array_shift($vars['Inboxes']);
+            // job vars are merged with the saved vars, surplus list items need to be set to NULL to be removed
+            $vars['Inboxes']=array_pad($vars['Inboxes'],$savedInboxCount,NULL);
+            $this->jobVarsOnError=$vars;
             $vars['Result']=$this->todaysEmails($inboxId);
             $vars['Inbox processed']=$inboxId;
         }
