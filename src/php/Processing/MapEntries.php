@@ -234,6 +234,7 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
         } // end of entry loop
         if ($base['csvRequested'] || $base['zipRequested']){
             // write csv file
+            $failedFileCount=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getFailedFileCount();
             $result['Mapping statistics']['Output format']['value']='CSV';
             $csvEntry=$this->oc['SourcePot\Datapool\Tools\XLStools']->entry2spreadsheet();
         }            
@@ -259,7 +260,14 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
         //delete source entries
         $params=current($base['mappingparams']);
         if (($base['csvRequested'] || $base['zipRequested']) && empty($params['Content']['Keep source entries'])){
-            $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($callingElement['Content']['Selector'],TRUE);
+            if ($testRun){
+                // a test run must not delete anything
+            } else if ($failedFileCount===$this->oc['SourcePot\Datapool\Foundation\Filespace']->getFailedFileCount()){
+                $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($callingElement['Content']['Selector'],TRUE);
+            } else {
+                $result['Mapping statistics']['Comment']['value']='Saving the output file failed, source entries were kept';
+                $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to save the output file, source entries were kept',['class'=>__CLASS__,'function'=>__FUNCTION__]);
+            }
         }
         // multiple hits statistics
         foreach($this->oc['SourcePot\Datapool\Tools\MiscTools']->getMultipleHitsStatistic() as $hitsArr){
@@ -357,4 +365,4 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
     }
 
 }
-?>  
+?>
