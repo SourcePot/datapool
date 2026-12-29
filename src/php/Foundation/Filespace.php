@@ -999,19 +999,21 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
     {
         $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0,'no write access (entry skipped)'=>0,'invalid EntryId or Source (entry skipped)'=>0];
         $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
-        $dir=$this->getPrivatTmpDir(__FUNCTION__);
+        // each import uses its own tmp dir, i.e. files of an earlier or a parallel import can't get mixed up
+        $tmpDirSalt=__FUNCTION__.bin2hex(random_bytes(16));
         $zip = new \ZipArchive;
         if ($zip->open($dumpFile)===TRUE){
             $statistics['zip file count']=$zip->numFiles;
-            $extracted=$zip->extractTo($dir);
-            $zip->close();    
-            $statistics['zip extraction error']=intval(!$extracted);
-            $files=scandir($dir);
-            foreach($files as $fileName){
-                // get entry and linked file
-                $file=$dir.$fileName;
-                if (mb_strpos($fileName,'.json')===FALSE){continue;}
-                $fileContent=file_get_contents($file);
+            for($index=0;$index<$statistics['zip file count'];$index++){
+                // get entry, the files are read one by one because tmp dirs might expire during a long import
+                $fileName=strval($zip->getNameIndex($index));
+                if (!str_ends_with($fileName,'.json') || str_contains($fileName,'/')){continue;}
+                $fileContent=$zip->getFromIndex($index);
+                if ($fileContent===FALSE){
+                    $statistics['zip extraction error']++;
+                    $this->oc['logger']->log('error','Import of "{orgFileName}": failed to read "{fileName}", entry skipped',['orgFileName'=>$orgFileName,'fileName'=>$fileName]);
+                    continue;
+                }
                 $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->json2arr($fileContent);
                 if (!$entry){
                     $statistics['json decode errors']++;
@@ -1027,12 +1029,18 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                     continue;
                 }
                 // copy file
-                $sourceFile=$dir.$entry['Source'].'~'.$entry['EntryId'].'.file';
-                $targetFile=$this->selector2file($entry);
-                if (is_file($sourceFile)){
-                    if (!$this->tryCopy($sourceFile,$targetFile,0770)){
+                $attachedFileName=$entry['Source'].'~'.$entry['EntryId'].'.file';
+                if ($zip->locateName($attachedFileName)!==FALSE){
+                    $dir=$this->getPrivatTmpDir($tmpDirSalt);
+                    $sourceFile=$dir.$attachedFileName;
+                    $extracted=$zip->extractTo($dir,$attachedFileName);
+                    $copied=$extracted && $this->tryCopy($sourceFile,$this->selector2file($entry),0770);
+                    if (is_file($sourceFile)){unlink($sourceFile);}
+                    if (!$copied){
                         // an existing entry and its file stay unchanged
+                        $statistics['zip extraction error']+=intval(!$extracted);
                         $statistics['attached files failed (entry skipped)']++;
+                        $this->oc['logger']->log('error','Import of "{orgFileName}": failed to import "{fileName}", entry skipped',['orgFileName'=>$orgFileName,'fileName'=>$attachedFileName]);
                         continue;
                     }
                     $statistics['attached files added']++;
@@ -1041,6 +1049,8 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                 $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,$isSystemCall);
                 $statistics['entries updated']++;
             }
+            $zip->close();
+            $this->delDir($this->getPrivatTmpDir($tmpDirSalt));
         } else {
             $statistics['zip errors']++;
         }
