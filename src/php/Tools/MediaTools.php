@@ -310,9 +310,16 @@ class MediaTools{
         if (isset($formData['val']['content'])){
             $source=key($formData['val']['content']);
             $entryId=key($formData['val']['content'][$source]);
-            $mdFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file(['Source'=>$source,'EntryId'=>$entryId]);
-            $md=$formData['val']['content'][$source][$entryId];
-            file_put_contents($mdFile,$md);
+            $mdSelector=['Source'=>$source,'EntryId'=>$entryId];
+            $mdEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($mdSelector,TRUE);
+            if ($mdEntry && $this->oc['SourcePot\Datapool\Foundation\Access']->access($mdEntry,'Write')){
+                $mdFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($mdSelector);
+                $md=$formData['val']['content'][$source][$entryId];
+                file_put_contents($mdFile,$md);
+            } else {
+                $this->oc['logger']->log('warning','No write access to entry "{EntryId}", the Markdown text was not saved',$mdSelector);
+                $md=file_get_contents($arr['selector']['Params']['TmpFile']['Source']);
+            }
         } else {
             $md=file_get_contents($arr['selector']['Params']['TmpFile']['Source']);
         }
