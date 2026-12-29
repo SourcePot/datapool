@@ -1123,6 +1123,11 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
     /**
     * @return string|bool FALSE if the file was copied completely, the error message otherwise
     */
+    public function getFailedStatementCount():int
+    {
+        return $this->failedStatementCount;
+    }
+
     private function copyFileError(string $sourceFile,string $targetFile):string|bool
     {
         try{
@@ -1243,10 +1248,16 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             if (($cmd['removeEntryId']??'')===$entry['EntryId']){continue;}
             // create backup entry with attached file
             if (is_file($entryFile)){
-                $this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($entryFile,$backupFile);
-                unlink($entryFile);
+                if (!rename($entryFile,$backupFile)){
+                    // nothing was deleted yet -> undo and keep the list unchanged
+                    foreach($backupEntries as $backupEntry){
+                        if (is_file($backupEntry['backupFile'])){rename($backupEntry['backupFile'],$backupEntry['originalFile']);}
+                    }
+                    $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to move file "{file}", the list was not changed',['class'=>__CLASS__,'function'=>__FUNCTION__,'file'=>$entryFile]);
+                    return '';
+                }
             }
-            $backupEntries[$backupIndex*2]=array_merge($entry,['EntryId'=>$backupEntryId,'backupFile'=>$backupFile,'originalEntryId'=>$entry['EntryId'],'olKey'=>$olKey,'cmd'=>$this->orderedListMoveCmd($cmd,$entry['EntryId'])]);
+            $backupEntries[$backupIndex*2]=array_merge($entry,['EntryId'=>$backupEntryId,'backupFile'=>$backupFile,'originalFile'=>$entryFile,'originalEntryId'=>$entry['EntryId'],'olKey'=>$olKey,'cmd'=>$this->orderedListMoveCmd($cmd,$entry['EntryId'])]);
         }
         $this->deleteEntries($entrySelector,TRUE);
         if (empty($backupEntries)){
@@ -1283,8 +1294,9 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
             $entrySelector=array_merge($entrySelector,['EntryId'=>$entryId]);
             $entryFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($entrySelector);
             if (is_file($backupEntry['backupFile']??'')){
-                $this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($backupEntry['backupFile'],$entryFile);
-                unlink($backupEntry['backupFile']);
+                if (!rename($backupEntry['backupFile'],$entryFile)){
+                    $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to move file "{backupFile}" to "{file}"',['class'=>__CLASS__,'function'=>__FUNCTION__,'backupFile'=>$backupEntry['backupFile'],'file'=>$entryFile]);
+                }
             }
             $entry=array_merge($backupEntry,['EntryId'=>$entryId]);
             if ($backupEntry['isAffectedEntry']){
