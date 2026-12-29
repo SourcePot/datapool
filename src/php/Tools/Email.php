@@ -551,12 +551,10 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             }
             if ($mail->send()){
                 $sentEntriesCount++;
-                $this->oc['logger']->log('info','Message "{Subject}" sent to "{To}"',$entry['Content']); 
+                $this->oc['logger']->log('info','Message "{Subject}" sent to "{To}"',['Subject'=>$entry['Content']['Subject'],'To'=>$entry['Content']['To']]); // never log the message body, it may contain a PIN or password 
             } else {
-                $entry['Content']['User']=$smtpSettings['User']??'';
-                $entry['Content']['From']=$from;
-                $entry['Content']['Error']=$mail->ErrorInfo;
-                $this->oc['logger']->log('notice','Failed to send message "{Subject}" to "{To}" via account "{User}" from "{From}": {Error}',$entry['Content']); 
+                $context=['Subject'=>$entry['Content']['Subject'],'To'=>$entry['Content']['To'],'User'=>$smtpSettings['User']??'','From'=>$from,'Error'=>$mail->ErrorInfo];
+                $this->oc['logger']->log('notice','Failed to send message "{Subject}" to "{To}" via account "{User}" from "{From}": {Error}',$context); 
             }
         }
         return $sentEntriesCount;
