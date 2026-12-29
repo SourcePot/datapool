@@ -425,7 +425,8 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
         $access['Content']=['dbServer'=>'localhost','dbName'=>$dbName,'dbUser'=>'webpage','dbUserPsw'=>'ADD_DATABASE_USER_PASSWORD_HERE'];
         $access=$this->oc['SourcePot\Datapool\Foundation\Filespace']->entryByIdCreateIfMissing($access,TRUE);
         try{
-            $dbObj=new \PDO('mysql:host='.$access['Content']['dbServer'].';dbname='.$access['Content']['dbName'],$access['Content']['dbUser'],$access['Content']['dbUserPsw']);
+            // only one SQL command per statement, this limits the damage of an SQL injection
+            $dbObj=new \PDO('mysql:host='.$access['Content']['dbServer'].';dbname='.$access['Content']['dbName'],$access['Content']['dbUser'],$access['Content']['dbUserPsw'],[\PDO::MYSQL_ATTR_MULTI_STATEMENTS=>FALSE]);
             $dbObj->exec("SET CHARACTER SET '".self::CHARACTER_SET."'");
             $dbObj->exec("SET NAMES ".self::CHARACTER_SET);
         } catch (\Exception $e){
@@ -822,7 +823,7 @@ class Database implements \SourcePot\Datapool\Interfaces\Job{
                 $entryIndex=0;
                 $groupIndex++;
             }
-            $entryIdGroups[$groupIndex][$entryIndex]="'".$row['EntryId']."'";
+            $entryIdGroups[$groupIndex][$entryIndex]=$this->dbObj->quote(strval($row['EntryId']));
             $entryIndex++;
             if ($removeFile){
                 $entrySelector=['Source'=>$selector['Source'],'EntryId'=>$row['EntryId']];
