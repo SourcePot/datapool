@@ -24,6 +24,9 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         ]
     ];
 
+    // files changed within this period [sec] are never cleaned up, their entry might not be saved yet
+    private const UNLINKED_FILE_MIN_AGE=86400;
+
     private $entryTemplate=[
         'Class'=>['type'=>'string','value'=>TRUE,'Description'=>'Class selects the folder within the setup dir space'],
         'EntryId'=>['type'=>'string','value'=>TRUE,'Description'=>'This is the unique id'],
@@ -59,10 +62,17 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
     public function job(array $vars):array
     {
         // check for directories not linked to database tables
-        $deletedDirs=[];
+        $deletedDirs=$skipped=[];
+        $tables=$this->queryColumn('SHOW TABLES;');
+        if (empty($tables)){
+            // without a reliable list of tables nothing must be deleted
+            $vars['Clean-up skipped']='Failed to get the database tables';
+            $this->oc['logger']->log('error','File clean-up skipped: failed to get the database tables.',[]);
+            return $vars;
+        }
         $filespaceDirs=scandir($GLOBALS['dirs']['filespace']);
         foreach($filespaceDirs as $filespaceDir){
-            if (strcmp($filespaceDir,'.')===0 || strcmp($filespaceDir,'..')===0 || strpos($filespaceDir,'__')===0 || isset($GLOBALS['dbInfo'][$filespaceDir])){
+            if (strcmp($filespaceDir,'.')===0 || strcmp($filespaceDir,'..')===0 || strpos($filespaceDir,'__')===0 || isset($GLOBALS['dbInfo'][$filespaceDir]) || in_array($filespaceDir,$tables,TRUE)){
                 continue;
             }
             $dir2delete=$GLOBALS['dirs']['filespace'].$filespaceDir;
@@ -86,15 +96,41 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                     continue;
                 }
                 $pathcomps=pathinfo($fullFileName);
-                $selector=['Source'=>$filespaceDir,'EntryId'=>$pathcomps['filename']];
-                if ($this->oc['SourcePot\Datapool\Foundation\Database']->hasEntry($selector,TRUE)){
+                if ((time()-max(filemtime($fullFileName),filectime($fullFileName)))<self::UNLINKED_FILE_MIN_AGE){
+                    continue;
+                }
+                $entryIds=$this->queryColumn('SELECT `EntryId` FROM `'.$filespaceDir.'` WHERE `EntryId`=:EntryId;',[':EntryId'=>$pathcomps['filename']]);
+                if ($entryIds===NULL){
+                    // the query failed, i.e. it is unknown whether the entry exists
+                    $skipped[]=$filespaceDir;
+                    break;
+                }
+                if (!empty($entryIds)){
                     continue;
                 }
                 $unlinkedFiles[$filespaceDir]+=intval(unlink($fullFileName));
             }
         }
         $vars['Deleted files (missing database entry)']=$unlinkedFiles;
+        $vars['Clean-up skipped']=implode(', ',$skipped);
+        if ($skipped){
+            $this->oc['logger']->log('error','File clean-up skipped for "{tables}": database query failed.',['tables'=>implode(', ',$skipped)]);
+        }
         return $vars;
+    }
+
+    /**
+    * @return array|null Values of the first column or NULL if the query failed, i.e. a failed query can't be mistaken for an empty result
+    */
+    private function queryColumn(string $sql,array $inputs=[]):?array
+    {
+        try{
+            $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,$inputs);
+            // executeStatement() catches exceptions, the error code is '00000' after a successful execution only
+            return ($stmt->errorCode()==='00000')?$stmt->fetchAll(\PDO::FETCH_COLUMN):NULL;
+        } catch (\Exception $e){
+            return NULL;
+        }
     }
 
     public function resetStatistic():array
