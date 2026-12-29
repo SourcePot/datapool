@@ -367,7 +367,8 @@ class XLStools{
                     $entry['fileName']=$entry['Params']['File']['Name'];
                 }
                 $entry['Content']=array_merge($entry['Content']??[],$statistics);
-                $entry=$this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($entry);
+                // the target is set by the processor settings, jobs run as anonymous user
+                $entry=$this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($entry,FALSE,TRUE);
                 $this->oc['logger']->log('info','Spreadsheet-entry created named "{Name}" containing {rowCount} rows.',['Name'=>$entry['Name'],'rowCount'=>count($csvDefArr['rows'])]);    
             }
             return $entry;
