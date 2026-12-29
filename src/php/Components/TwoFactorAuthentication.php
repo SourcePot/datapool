@@ -14,6 +14,7 @@ class TwoFactorAuthentication implements \SourcePot\Datapool\Interfaces\App{
 
     private const APP_ACCESS='PUBLIC_R';
     private const MAX_LOGIN_AGE=120;
+    private const PENDING_KEY='2FA pending login';
     private const TRANSMITTER_BLACKLIST=[
         'SourcePot\Datapool\Tools\Files'=>'Files',
     ];
@@ -65,43 +66,48 @@ class TwoFactorAuthentication implements \SourcePot\Datapool\Interfaces\App{
     *   User login status
     */
     
-    private function successUserLoginKey($user):string
-    {
-        return 'login_'.$user['EntryId'];
-    }
-
     public function successfulUserLogin($user)
     {
-        $this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,$this->successUserLoginKey($user),time());
+        // password was correct, PIN is still missing
+        $_SESSION[self::PENDING_KEY]=['EntryId'=>$user['EntryId'],'timestamp'=>time(),'code'=>''];
     }
 
-    public function resetUserLogin($user)
+    public function resetUserLogin()
     {
-        $this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,$this->successUserLoginKey($user),0);
+        unset($_SESSION[self::PENDING_KEY]);
     }
 
     private function validUserLogin():bool
     {
-        $user=$this->oc['SourcePot\Datapool\Root']->getCurrentUser();
-        $loginTimestamp=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,$this->successUserLoginKey($user));
-        return (time()-$loginTimestamp?:0)<self::MAX_LOGIN_AGE;
+        $pending=$_SESSION[self::PENDING_KEY]??[];
+        return !empty($pending['EntryId']) && (time()-($pending['timestamp']??0))<self::MAX_LOGIN_AGE;
+    }
+
+    private function getPendingUser():array
+    {
+        if (!$this->validUserLogin()){return [];}
+        $selector=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$_SESSION[self::PENDING_KEY]['EntryId']];
+        return $this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector,TRUE)?:[];
     }
 
     /******************************************************************************************************************************************
     *   Generate login token: code
     */
     
-    private function getUserCodeKey($user):string
+    private function sendTwoFactorAuthenticationRequest(string $transmitter):int
     {
-        return 'code_'.$user['EntryId'];
-    }
-
-    private function sendTwoFactorAuthenticationRequest($user,string $transmitter):int
-    {
-        $code=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->setPageStateByKey(__CLASS__,$this->getUserCodeKey($user),mt_rand(100000,999999));
+        if (!$this->validUserLogin() || !isset($this->availableTransmitter()[$transmitter])){return 0;}
+        $code=strval(random_int(100000,999999));
+        $_SESSION[self::PENDING_KEY]['code']=$code;
         $subject='Login Authentication PIN';
         $message='Your authentication PIN is: '.$code;
-        return $this->oc[$transmitter]->send($user['EntryId'],['Content'=>['Subject'=>$subject,'Message'=>$message,]]);
+        return $this->oc[$transmitter]->send($_SESSION[self::PENDING_KEY]['EntryId'],['Content'=>['Subject'=>$subject,'Message'=>$message,]]);
+    }
+
+    private function isValidCode(string $code):bool
+    {
+        $expected=$_SESSION[self::PENDING_KEY]['code']??'';
+        return $this->validUserLogin() && $expected!=='' && hash_equals($expected,trim($code));
     }
 
     /******************************************************************************************************************************************
@@ -131,31 +137,33 @@ class TwoFactorAuthentication implements \SourcePot\Datapool\Interfaces\App{
 
     public function getTwoFactorAuthenticationForm(array $arr):array
     {
-        $user=$this->oc['SourcePot\Datapool\Root']->getCurrentUser();
         $transmitter=$this->availableTransmitter();
         $settings=['transmitter'=>$transmitter['SourcePot\Datapool\Tools\Email']??current($transmitter),'code'=>''];
         // processing from
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,__FUNCTION__);
         if (!empty($formData['val'])){$settings=$formData['val'];}
         if (isset($formData['cmd']['Login'])){
-            $code=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageStateByKey(__CLASS__,$this->getUserCodeKey($user));
-            if (intval($settings['code'])===intval($code??0) && $this->validUserLogin()){
+            $userToLogin=$this->getPendingUser();
+            $isValid=!empty($userToLogin) && $this->isValidCode(strval($settings['code']??''));
+            // each PIN can be tried only once
+            $this->resetUserLogin();
+            $context=['lifetime'=>'P30D','email'=>$userToLogin['Params']['User registration']['Email']??'unknown','dateTime'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','','','Y-m-d H:i:s (e)')];
+            if ($isValid){
                 // user login and correct code provided
-                $userToLogin=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($user,TRUE);
+                session_regenerate_id(TRUE);
                 $this->oc['SourcePot\Datapool\Foundation\User']->loginUser($userToLogin);
-                $this->oc['logger']->log('info','2FA login for "{email}" at "{dateTime}" was successful.',['lifetime'=>'P30D','email'=>$user['Params']['User registration']['Email'],'dateTime'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','','','Y-m-d H:i:s (e)')]);    
+                $this->oc['logger']->log('info','2FA login for "{email}" at "{dateTime}" was successful.',$context);
                 header("Location: ".$this->oc['SourcePot\Datapool\Tools\NetworkTools']->href(['category'=>'Home']));
-                exit;
             } else {
-                // code failed - reset login
-                $this->resetUserLogin($user);
-                $this->oc['logger']->log('notice','Failed 2FA login for "{email}" at "{dateTime}".',['lifetime'=>'P30D','email'=>$user['Params']['User registration']['Email'],'dateTime'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','','','Y-m-d H:i:s (e)')]);    
-                header("Location: ".$this->oc['SourcePot\Datapool\Tools\NetworkTools']->href(['category'=>'Logout']));
-                exit;
+                // code failed or login expired - back to the login page
+                $this->oc['logger']->log('notice','Failed 2FA login for "{email}" at "{dateTime}".',$context);
+                $_SESSION['page state']['selectedApp']['Login']['Class']='SourcePot\Datapool\Components\Login';
+                header("Location: ".$this->oc['SourcePot\Datapool\Tools\NetworkTools']->href(['category'=>'Login']));
             }
+            exit;
         } else if (isset($formData['cmd']['Request'])){
             // request code
-            $success=$this->sendTwoFactorAuthenticationRequest($user,$settings['transmitter']);
+            $success=$this->sendTwoFactorAuthenticationRequest(strval($settings['transmitter']??''));
             $codeSent=boolval($success);
             $transmitterFailed=!boolval($success);;
         }
