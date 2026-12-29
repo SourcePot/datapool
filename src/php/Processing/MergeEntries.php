@@ -236,7 +236,8 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $base=['mergingparams'=>[],'mergingrules'=>[],'processId'=>$callingElement['EntryId']];
         $base=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2settings(__CLASS__,__FUNCTION__,$callingElement,$base);
         $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun,current($base['mergingparams'])['Content']['Keep source entries']??FALSE);
-        // loop through entries
+        // loop through entries, never use data of a previous run
+        $this->caches=[];
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($callingElement['Content']['Selector'],TRUE) as $sourceEntry){
             $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->updateProcessorResult($result,$sourceEntry);
             if ($result['cntr']['timeLimitReached']){
@@ -249,6 +250,7 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $params=current($base['mergingparams'])['Content'];
         $targetSelector=$base['entryTemplates'][$params['Target']]??[];
         foreach($this->caches as $groupingColumnValue=>$flatSourceEntry){
+            $groupingColumnValue=strval($groupingColumnValue); // php converts numeric array keys to int
             $flatSourceEntry=$this->oc['SourcePot\Datapool\Foundation\Computations']->combineAll($flatSourceEntry,$groupingColumnValue);
             // mapping
             $flatSourceEntry['Name']=$groupingColumnValue;
@@ -258,8 +260,15 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
             // create or update target entry
             $updatedSourceEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flat2arr($flatSourceEntry);
             $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($updatedSourceEntry,$targetSelector,TRUE,$testRun,!empty($params['Keep source entries']));
-            $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->removeFileFromEntry($targetEntry);
-            $result['Statistics']['Entries moved (success)']['Value']++;
+            $moveContext=$targetEntry['moveEntryOverwriteTarget']??[];
+            if (empty($moveContext['fileError']) && empty($moveContext['saveError'])){
+                if (!$testRun){
+                    $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->removeFileFromEntry($targetEntry);
+                }
+                $result['Statistics']['Entries moved (success)']['Value']++;
+            } else {
+                $result['Statistics']['Entries moved (failure)']['Value']++;
+            }
             if (count($result)<20){
                 $result['Target entry "'.$groupingColumnValue.'"']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($targetEntry);
             }
@@ -273,17 +282,24 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
         foreach($base['mappingrules']??[] as $mappingRuleId=>$mappingRule){
             $ruleKey=$this->oc['SourcePot\Datapool\Foundation\Database']->orderedListComps($mappingRuleId)[0];
             $sourceConstValue=$sourceValueByKey='-';
+            $targetValue='';
+            $hasValue=TRUE;
             if ($mappingRule['Content']['Select value by key']==='useValue'){
                 $sourceConstValue=$targetValue=$mappingRule['Content']['... or constant']??'';
             } else {
                 if (!isset($flatSourceEntry[$mappingRule['Content']['Select value by key']])){
+                    $hasValue=FALSE;
                     $sourceValueByKey='<b>ERROR: No source value was found.<br/>Check if the source value is an array data type.<br/>Mapping only works with scalar types...</b>';
                 } else {
-                    $sourceValueByKey=$targetValue=$flatSourceEntry[$mappingRule['Content']['Select value by key']]?:'-';
+                    // '-' is used for an empty string only, 0 is a valid value
+                    $targetValue=$flatSourceEntry[$mappingRule['Content']['Select value by key']];
+                    $sourceValueByKey=$targetValue=($targetValue==='')?'-':$targetValue;
                 } 
             }
-            $targetValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($targetValue,$mappingRule['Content']['Target data type']);
-            $this->oc['SourcePot\Datapool\Foundation\Computations']->add2combineCache($mappingRule['Content']['Combine'],$mappingRule['Content']['Target column'],$mappingRule['Content']['Target key'],$targetValue);
+            if ($hasValue){
+                $targetValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($targetValue,$mappingRule['Content']['Target data type']);
+                $this->oc['SourcePot\Datapool\Foundation\Computations']->add2combineCache($mappingRule['Content']['Combine'],$mappingRule['Content']['Target column'],$mappingRule['Content']['Target key'],$targetValue);
+            }
             // compile result
             $flatTargetValueHtml=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($targetValue);
             $flatTargetValueHtml=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$flatTargetValueHtml,'hideHeader'=>TRUE,'hideKeys'=>TRUE,'keep-element-content'=>TRUE]);
@@ -308,10 +324,13 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
             $keyNeedle=$intraEntryRule['Content']['Select value by key to be merged']??'__MISSING_KEY__';
             $combineOperation=$intraEntryRule['Content']['Combine']??key(\SourcePot\Datapool\Foundation\Computations::COMBINE_OPTIONS);
             $toDataType=$intraEntryRule['Content']['To data type']??'string';
-            $cacheId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash([$intraEntryRule['Content']['Target column'],$combineOperation],TRUE);
+            // each key of an array column has its own data type
+            $cacheKey=in_array($intraEntryRule['Content']['Target column'],['Content','Params'],TRUE)?$intraEntryRule['Content']['Target key']:'';
+            $cacheId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash([$intraEntryRule['Content']['Target column'],$combineOperation,$cacheKey],TRUE);
             $cacheArr[$cacheId]['__COLUMN__']=$intraEntryRule['Content']['Target column'];
             $cacheArr[$cacheId]['__OPERATION__']=$combineOperation;
             $cacheArr[$cacheId]['__DATATYPE__']=$toDataType;
+            $cacheArr[$cacheId]['__VALUES__']=$cacheArr[$cacheId]['__VALUES__']??[];
             foreach($flatSourceEntry as $key=>$value){
                 if (strpos($key,$keyNeedle)===FALSE){continue;}
                 $cacheArr[$cacheId]['__VALUES__'][$intraEntryRule['Content']['Target key']][]=$this->oc['SourcePot\Datapool\Foundation\Computations']->adjustDatatypeBasedOnOperation($value,$combineOperation);
