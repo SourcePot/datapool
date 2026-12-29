@@ -696,7 +696,21 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             $context['specialFileHandling']=TRUE;
         } else {
             // single file handling
-            $entry=$this->addFile2entry($entry,$file);
+            // an existing file must not be replaced without write access to its entry
+            if (!$this->hasFileWriteAccess($entry,$isSystemCall)){
+                $context['accessError']=TRUE;
+                $existingFile=$this->selector2file($entry);
+                if (is_file($existingFile) && hash_file('sha256',$existingFile)===hash_file('sha256',$file)){
+                    // the same file is already present, nothing to do
+                    $context['accessError']=FALSE;
+                } else {
+                    $this->failedFileCount++;
+                    $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" no write access to entry "{EntryId}", the file was not replaced',$context+['EntryId'=>$entry['EntryId']]);
+                }
+                $entry[__FUNCTION__]=$context;
+                return $entry;
+            }
+            $entry=$this->addFile2entry($entry,$file,$isSystemCall);
             if (!empty($entry['addFile2entry']['fileError'])){
                 // the file is missing -> do not save the entry, an existing entry and its file stay unchanged
                 $context['fileError']=TRUE;
@@ -705,7 +719,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             }
             // analyse pdf if any parser is selected
             if (!empty($entry['parserMethod'])){
-                $entry=$this->oc['SourcePot\Datapool\Tools\PdfTools']->attachments2arrSmalot($file,$entry);
+                $entry=$this->oc['SourcePot\Datapool\Tools\PdfTools']->attachments2arrSmalot($file,$entry,$isSystemCall);
             }
             // update entry
             $file=$this->selector2file($entry,TRUE);
@@ -722,6 +736,19 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         }
         $entry[__FUNCTION__]=$context;
         return $entry;
+    }
+
+    /**
+    * @return bool TRUE if the entry does not exist yet or if the current user has write access to the existing entry
+    */
+    private function hasFileWriteAccess(array $entry,bool $isSystemCall=FALSE):bool
+    {
+        if ($isSystemCall || empty($entry['EntryId'])){
+            return TRUE;
+        }
+        // use the rights of the saved entry, never the rights provided with the new data
+        $existingEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById(['Source'=>$entry['Source'],'EntryId'=>$entry['EntryId']],TRUE);
+        return empty($existingEntry) || !empty($this->oc['SourcePot\Datapool\Foundation\Access']->access($existingEntry,'Write'));
     }
 
     public function addFileProps(array $entry,string $file):array
@@ -808,7 +835,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                         $entry['Name']=$entry['fileName'];
                         $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($entry,['Source','Group','Folder','Name'],'0','',FALSE);
                         $newEntry=$entry;
-                        $this->fileContent2entry($newEntry);
+                        $this->fileContent2entry($newEntry,FALSE,$isSystemCall);
                     }
                 }
                 $i++;
@@ -831,7 +858,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
      *
      * @return $entry is the enriched entry
      */
-    public function addFile2entry(array $entry,string $file):array
+    public function addFile2entry(array $entry,string $file,bool $isSystemCall=FALSE):array
     {
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'steps'=>''];
         // if pdf parse content
@@ -850,7 +877,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
             }
             // extract pdf-attachments
             try{
-                $entry=$this->oc['SourcePot\Datapool\Tools\PdfTools']->attachments2arrSmalot($file,$entry);
+                $entry=$this->oc['SourcePot\Datapool\Tools\PdfTools']->attachments2arrSmalot($file,$entry,$isSystemCall);
             } catch (\Exception $e){
                 $context['msg']=$e->getMessage();
                 $this->oc['logger']->log('notice','Function "{class} &rarr; {function}()" failed to scan for pdf-attachments: {msg}',$context);
@@ -953,7 +980,7 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
 
     public function importEntries(string $dumpFile,$orgFileName='',bool $isSystemCall=FALSE):array
     {
-        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0];
+        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0,'no write access (entry skipped)'=>0];
         $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
         $dir=$this->getPrivatTmpDir(__FUNCTION__);
         $zip = new \ZipArchive;
@@ -971,6 +998,10 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                 $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->json2arr($fileContent);
                 if (!$entry){
                     $statistics['json decode errors']++;
+                    continue;
+                }
+                if (!$this->hasFileWriteAccess($entry,$isSystemCall)){
+                    $statistics['no write access (entry skipped)']++;
                     continue;
                 }
                 // copy file
