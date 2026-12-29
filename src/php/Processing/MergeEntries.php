@@ -54,6 +54,7 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
     private $entryTable='';
     private $entryTemplate=[];
     private $caches=[];
+    private $sourceEntryIds=[];
     
     public function __construct(array $oc)
     {
@@ -235,9 +236,10 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
     private function runMergeEntries($callingElement,$testRun=1){
         $base=['mergingparams'=>[],'mergingrules'=>[],'processId'=>$callingElement['EntryId']];
         $base=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2settings(__CLASS__,__FUNCTION__,$callingElement,$base);
-        $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun,current($base['mergingparams'])['Content']['Keep source entries']??FALSE);
+        // no time limit for normal runs, also if entries are moved: a group must never be merged partly
+        $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun,1);
         // loop through entries, never use data of a previous run
-        $this->caches=[];
+        $this->caches=$this->sourceEntryIds=[];
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($callingElement['Content']['Selector'],TRUE) as $sourceEntry){
             $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->updateProcessorResult($result,$sourceEntry);
             if ($result['cntr']['timeLimitReached']){
@@ -249,6 +251,7 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
         // finalize computations, save target entry and present result
         $params=current($base['mergingparams'])['Content'];
         $targetSelector=$base['entryTemplates'][$params['Target']]??[];
+        $keepSourceEntries=boolval(intval($params['Keep source entries']??1));
         foreach($this->caches as $groupingColumnValue=>$flatSourceEntry){
             $groupingColumnValue=strval($groupingColumnValue); // php converts numeric array keys to int
             $flatSourceEntry=$this->oc['SourcePot\Datapool\Foundation\Computations']->combineAll($flatSourceEntry,$groupingColumnValue);
@@ -259,11 +262,15 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
             unset($result['flatSourceEntry']);
             // create or update target entry
             $updatedSourceEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flat2arr($flatSourceEntry);
-            $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($updatedSourceEntry,$targetSelector,TRUE,$testRun,!empty($params['Keep source entries']));
+            $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($updatedSourceEntry,$targetSelector,TRUE,$testRun,TRUE);
             $moveContext=$targetEntry['moveEntryOverwriteTarget']??[];
-            if (empty($moveContext['fileError']) && empty($moveContext['saveError'])){
+            // copyAttachedFile is set only if the target was saved
+            if ($testRun || !empty($moveContext['copyAttachedFile']) || !empty($moveContext['sourceTargetEntryIdMatch'])){
                 if (!$testRun){
                     $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->removeFileFromEntry($targetEntry);
+                    if (!$keepSourceEntries && !empty($moveContext['copyAttachedFile'])){
+                        $this->deleteMergedSourceEntries($updatedSourceEntry['Source'],$groupingColumnValue,$targetEntry);
+                    }
                 }
                 $result['Statistics']['Entries moved (success)']['Value']++;
             } else {
@@ -276,6 +283,31 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
         return $this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeProcessorResult($result);
     }
     
+    /**
+    * Deletes all source entries of a merged group including the attached files.
+    * A single statement is used, i.e. either all or none of the entries are deleted and a group can't be left incomplete.
+    */
+    private function deleteMergedSourceEntries(string $source,string $groupingColumnValue,array $targetEntry):void
+    {
+        $inputs=$entryIds=[];
+        foreach($this->sourceEntryIds[$groupingColumnValue]??[] as $index=>$entryId){
+            if ($source===($targetEntry['Source']??'') && $entryId===($targetEntry['EntryId']??'')){continue;}
+            $inputs[':id'.$index.'x']=$entryId;
+            $entryIds[]=$entryId;
+        }
+        $database=$this->oc['SourcePot\Datapool\Foundation\Database'];
+        if (empty($inputs) || !$database->isValidTable($source)){return;}
+        $stmt=$database->executeStatement('DELETE FROM `'.$source.'` WHERE `EntryId` IN ('.implode(',',array_keys($inputs)).');',$inputs);
+        if ($stmt->errorCode()!=='00000'){
+            $this->oc['logger']->log('error','Merging "{group}": failed to delete the source entries, they will be merged again.',['group'=>$groupingColumnValue]);
+            return;
+        }
+        $database->addStatistic('deleted',$stmt->rowCount());
+        foreach($entryIds as $entryId){
+            $database->removeFile($this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file(['Source'=>$source,'EntryId'=>$entryId]));
+        }
+    }
+
     private function mapEntry($base,$flatSourceEntry,$result,$testRun):array
     {
         $flatSourceEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($flatSourceEntry);
@@ -356,6 +388,7 @@ class MergeEntries implements \SourcePot\Datapool\Interfaces\Processor{
             }
         }
         $this->caches[$flatSourceEntry[$groupingColumn]]=$flatSourceEntry;
+        $this->sourceEntryIds[$flatSourceEntry[$groupingColumn]][]=$sourceEntry['EntryId'];
         return $result;
     }
 
