@@ -23,6 +23,10 @@ class Job{
 
     private $oc=[];
     private $lockHandle=NULL;
+    private $runningJob=NULL;
+
+    // a job which exceeds the PHP time limit gets twice the time with each further attempt, i.e. up to 2^3 times the PHP time limit
+    private const MAX_TIME_LIMIT_EXTENSIONS=3;
     
     public function __construct(array $oc)
     {
@@ -77,7 +81,9 @@ class Job{
             ksort($allJobsSetting['Content'][$class]);
             if (empty($arr['run'])){
                 // get job based on which is overdue
-                $dueTime=time()-($allJobsSetting['Content'][$class]['Last run']+$allJobsSetting['Content'][$class]['Min time in sec between each run']);
+                // an incomplete job is continued as soon as no other job is more overdue
+                $minTime=empty($allJobsSetting['Content'][$class]['Continue'])?$allJobsSetting['Content'][$class]['Min time in sec between each run']:0;
+                $dueTime=time()-($allJobsSetting['Content'][$class]['Last run']+$minTime);
                 if ($dueTime>0){
                     $jobs['due'][$class]=$dueTime;
                 } else {
@@ -113,16 +119,38 @@ class Job{
             $jobVars=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($jobVars,['Source','Group','Folder','Name'],'0','',FALSE);
             $jobVars=$this->oc['SourcePot\Datapool\Foundation\Access']->addRights($jobVars,'ADMIN_R','ADMIN_R');
             $jobVars=$this->oc['SourcePot\Datapool\Foundation\Database']->entryByIdCreateIfMissing($jobVars,TRUE);
+            // save the start first, a job aborted by PHP or the server must not block all other jobs
+            $timeouts=intval($allJobsSetting['Content'][$dueJob]['Timeouts in a row']??0);
+            $allJobsSetting['Content'][$dueJob]['Last run']=time();
+            $allJobsSetting['Content'][$dueJob]['Last run date']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','',$pageTimeZone);
+            $allJobsSetting['Content'][$dueJob]['Last run status']='Started, not finished';
+            $allJobsSetting['Content'][$dueJob]['Continue']=0;
+            $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($allJobsSetting,TRUE);
+            $this->extendTimeLimit($timeouts);
+            if ($this->runningJob===NULL){register_shutdown_function([$this,'jobShutdown']);}
+            $this->runningJob=['active'=>TRUE,'class'=>$dueJob,'timeouts'=>$timeouts,'allJobsSetting'=>$allJobsSetting,'jobVars'=>$jobVars];
+            $jobStatus='OK';
             $jobStartTime=hrtime(TRUE);
             $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
             try{
                 $jobVars['Content']=$this->oc[$dueJob]->$dueMethod($jobVars['Content']);
                 $arr['page html'].=$jobVars['Content']['html']??'';
+                if (!empty($jobVars['Content']['cntr']['incompleteRun'])){
+                    $jobStatus='Incomplete, will be continued';
+                    $allJobsSetting['Content'][$dueJob]['Continue']=1;
+                } else if (!empty($jobVars['Content']['cntr']['stepFailed'])){
+                    $jobStatus='Error, step skipped';
+                }
             } catch(\Throwable $e){
                 $context['dueJob']=$dueJob;
                 $context['msg']=$e->getMessage();
                 $this->oc['logger']->log('error','"{class}→{function}()": job "{dueJob}" failed with "{msg}".',$context);
-            }            
+                $jobStatus='Error: '.mb_substr($context['msg'],0,200);
+                $jobVars['Content']=$this->getJobVarsOnError($dueJob)??$jobVars['Content'];
+            }
+            $this->runningJob['active']=FALSE;
+            $allJobsSetting['Content'][$dueJob]['Last run status']=$jobStatus;
+            $allJobsSetting['Content'][$dueJob]['Timeouts in a row']=0;
             $jobStatistic=$this->oc['SourcePot\Datapool\Foundation\Database']->getStatistic();
             $allJobsSetting['Content'][$dueJob]['Last run']=time();
             $allJobsSetting['Content'][$dueJob]['Last run date']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','',$pageTimeZone);
@@ -145,6 +173,75 @@ class Job{
         $this->oc['SourcePot\Datapool\Components\Logout']->logoutUser();
         $this->releaseLock();
         return $arr;
+    }
+
+    /**
+    * Called by PHP when the script ends. If the job was aborted by a fatal error, the reason is saved and logged.
+    * Time limit exceeded: the job is called again after its regular interval with more time. Any other error: the item causing the error is skipped.
+    */
+    public function jobShutdown():void
+    {
+        if (empty($this->runningJob['active'])){return;}
+        $this->runningJob['active']=FALSE;
+        self::prepareShutdown();
+        $error=error_get_last();
+        $class=$this->runningJob['class'];
+        $allJobsSetting=$this->runningJob['allJobsSetting'];
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'dueJob'=>$class,'msg'=>$error['message']??'unknown reason'];
+        try{
+            if (self::isTimeLimitError($error)){
+                $timeouts=$this->runningJob['timeouts']+1;
+                $context['timeouts']=$timeouts;
+                $allJobsSetting['Content'][$class]['Timeouts in a row']=$timeouts;
+                $allJobsSetting['Content'][$class]['Last run status']='Time limit exceeded, will be called again';
+                $this->oc['logger']->log(($timeouts>self::MAX_TIME_LIMIT_EXTENSIONS)?'error':'warning','"{class}→{function}()": job "{dueJob}" exceeded the time limit {timeouts} time(s) in a row, it will be called again: "{msg}".',$context);
+            } else {
+                $allJobsSetting['Content'][$class]['Timeouts in a row']=0;
+                $allJobsSetting['Content'][$class]['Last run status']='Error: '.mb_substr($context['msg'],0,200);
+                $this->oc['logger']->log('error','"{class}→{function}()": job "{dueJob}" was aborted with "{msg}".',$context);
+                $jobVars=$this->runningJob['jobVars'];
+                $jobVars['Content']=$this->getJobVarsOnError($class);
+                if ($jobVars['Content']!==NULL){
+                    $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($jobVars,TRUE);
+                }
+            }
+            $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($allJobsSetting,TRUE);
+        } catch(\Throwable $e){
+            // the start of the job was already saved, i.e. other jobs are not blocked
+            error_log(__CLASS__.': '.$e->getMessage());
+        }
+    }
+
+    /**
+    * Provides time and memory to save the state after a fatal error.
+    */
+    public static function prepareShutdown():void
+    {
+        set_time_limit(60);
+        if (ini_get('memory_limit')!=='-1'){
+            ini_set('memory_limit',strval(memory_get_usage(TRUE)+134217728));
+        }
+    }
+
+    public static function isTimeLimitError(?array $error):bool
+    {
+        return ($error['type']??0)===E_ERROR && str_starts_with($error['message']??'','Maximum execution time');
+    }
+
+    private function extendTimeLimit(int $timeouts):void
+    {
+        $timeLimit=intval(ini_get('max_execution_time'));
+        if ($timeLimit>0 && $timeouts>0){
+            set_time_limit($timeLimit*(2**min($timeouts,self::MAX_TIME_LIMIT_EXTENSIONS)));
+        }
+    }
+
+    /**
+    * @return array|null Job vars without the item causing the error, if the job works through a list and provides them
+    */
+    private function getJobVarsOnError(string $class):?array
+    {
+        return method_exists($this->oc[$class],'getJobVarsOnError')?$this->oc[$class]->getJobVarsOnError():NULL;
     }
 
     /**
@@ -191,6 +288,7 @@ class Job{
                     'Class'=>$class,
                     'Age [sec]'=>$age,
                     'Last run'=>$this->oc['SourcePot\Datapool\Calendar\Calendar']->getTimeDiff('now','@'.$infoArr['Last run']),
+                    'Last run status'=>$infoArr['Last run status']??'',
                     'Last run time consumption [ms]'=>$infoArr['Last run time consumption [ms]'],
                     'Min time in sec between each run [sec]'=>$infoArr['Min time in sec between each run'],
                 ];
