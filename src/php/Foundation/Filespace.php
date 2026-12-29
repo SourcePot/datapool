@@ -978,9 +978,26 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
         }
     }
 
+    /**
+    * EntryId and Source of an imported entry are used for file names and SQL statements.
+    * @return bool TRUE if Source is an existing table and EntryId contains no slashes, quotes or control characters
+    */
+    private function isValidImportEntry(array $entry):bool
+    {
+        $source=$entry['Source']??'';
+        $entryId=$entry['EntryId']??'';
+        if (!is_string($source) || !(is_string($entryId) || is_int($entryId)) || empty($entryId)){
+            return FALSE;
+        }
+        if (preg_match('~[/\\\\\'"`\x00-\x1F\x7F]~',strval($entryId))!==0){
+            return FALSE;
+        }
+        return $this->oc['SourcePot\Datapool\Foundation\Database']->isValidTable($source);
+    }
+
     public function importEntries(string $dumpFile,$orgFileName='',bool $isSystemCall=FALSE):array
     {
-        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0,'no write access (entry skipped)'=>0];
+        $statistics=['zip file count'=>0,'zip errors'=>0,'zip extraction error'=>0,'json decode errors'=>0,'entries updated'=>0,'attached files added'=>0,'attached files failed (entry skipped)'=>0,'no write access (entry skipped)'=>0,'invalid EntryId or Source (entry skipped)'=>0];
         $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
         $dir=$this->getPrivatTmpDir(__FUNCTION__);
         $zip = new \ZipArchive;
@@ -998,6 +1015,11 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                 $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->json2arr($fileContent);
                 if (!$entry){
                     $statistics['json decode errors']++;
+                    continue;
+                }
+                if (!$this->isValidImportEntry($entry)){
+                    $statistics['invalid EntryId or Source (entry skipped)']++;
+                    $this->oc['logger']->log('warning','Import of "{orgFileName}": entry file "{fileName}" skipped, invalid EntryId or Source',['orgFileName'=>$orgFileName,'fileName'=>$fileName]);
                     continue;
                 }
                 if (!$this->hasFileWriteAccess($entry,$isSystemCall)){
