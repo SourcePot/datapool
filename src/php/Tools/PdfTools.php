@@ -144,7 +144,7 @@ class PdfTools{
         return $text;
     }
     
-    public function attachments2arrSmalot($file,array $entry=[]):array
+    public function attachments2arrSmalot($file,array $entry=[],bool $isSystemCall=FALSE):array
     {
         $pathinfo=pathinfo($file);
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'file'=>$pathinfo['basename'],'fileName'=>$pathinfo['filename'],'fileExtension'=>$pathinfo['extension'],'attachments'=>0,'embedded'=>0];
@@ -171,7 +171,7 @@ class PdfTools{
                             $newEntry['fileContent']=$embeddedFileContent;
                             $newEntry['Name']=$pathinfo['basename'].' ['.$newEntry['fileName'].']';
                             $newEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($newEntry,['Source','Group','Folder','Name'],'0','',FALSE);
-                            $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($newEntry);
+                            $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($newEntry,FALSE,$isSystemCall);
                         }
                     } else {
                         $this->oc['logger']->log('notice','Method "{class} &rarr; {function}()" found empty embedded file "{embeddedFileName}" in "{file}". No additional entry was created.',$context);
