@@ -15,6 +15,7 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
     private const APP_ACCESS='PUBLIC_R';
     private const FAILED_LOGIN_DETECTION_TIMESPAN=300; // seconds
     private const FAILED_LOGIN_COUNT_THRESHOLD=3; // number of failed login attempts within the time span
+    private const ONE_TIME_PSW_LIFETIME='PT10M';
     
     private $oc=[];
     private $userRegistrationEnabled=FALSE;
@@ -121,14 +122,13 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
                 $this->loginSuccess($user,$arr['Email']);
             } else {
                 // check for one-time login
-                $user=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$this->getOneTimeEntryEntryId($arr['Email'])];
-                $user=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($user,TRUE);
+                $originalUser=$user;
+                $user=$this->getOneTimeEntry($arr['Email']);
                 if ($this->oc['SourcePot\Datapool\Foundation\Access']->verifyPassword($arr['Email'],$arr['Passphrase'],$user['LoginId']??'')){
                     $this->oc['logger']->log('info','One-time login "{email}" at "{dateTime}" was successful.',['lifetime'=>'P30D','email'=>$arr['Email'],'dateTime'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','','','Y-m-d H:i:s (e)')]);    
                     // delete temporary user, switch back to original user and login
                     $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($user,TRUE);
-                    $user['EntryId']=$this->oc['SourcePot\Datapool\Foundation\Access']->emailId($arr['Email']);
-                    $this->loginSuccess($user,$arr['Email']);
+                    $this->loginSuccess($originalUser,$arr['Email']);
                 } else {
                     // one-time login failed
                     $this->loginFailed($user,$arr['Email']);
@@ -145,9 +145,9 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
         $this->oc['SourcePot\Datapool\Cookies\Cookies']->setSettingsCookie('UserId',$user['EntryId']);
         if ($this->oc['SourcePot\Datapool\Components\TwoFactorAuthentication']->isTwoFactorAuthenticationRequired($user)){
             // Two-factor authentication (2FA)
-            $user['Privileges']=1;
+            // the visitor stays anonymous until the PIN is verified, only the pending user id is stored
+            $this->oc['SourcePot\Datapool\Root']->updateCurrentUser();
             $this->oc['SourcePot\Datapool\Components\TwoFactorAuthentication']->successfulUserLogin($user);
-            $this->oc['SourcePot\Datapool\Foundation\User']->loginUser($user);
             $_SESSION['page state']['selectedApp']['Login']['Class']='SourcePot\Datapool\Components\TwoFactorAuthentication';
             header("Location: ".$this->oc['SourcePot\Datapool\Tools\NetworkTools']->href(['category'=>'Login']));
         } else {
@@ -272,6 +272,7 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
         $pswArr=$this->oc['SourcePot\Datapool\Tools\LoginForms']->getOneTimePswArr();
         $loginEntry=$user;
         $loginEntry['EntryId']=$this->getOneTimeEntryEntryId($email);
+        $loginEntry['Expires']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now',self::ONE_TIME_PSW_LIFETIME);
         $loginEntry['LoginId']=$this->oc['SourcePot\Datapool\Foundation\Access']->loginId($pswArr['string']);
         $loginEntry['Content']=['To'=>$email];
         $loginEntry['Content']['From']=$this->oc['SourcePot\Datapool\Foundation\Backbone']->getSettings('emailWebmaster');
@@ -287,6 +288,7 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
         $loginEntry['Content']['Message']=$html;
         // send email
         if ($this->oc['SourcePot\Datapool\Tools\Email']->send($user['EntryId'],$loginEntry)){
+            unset($loginEntry['Content']['Message']); // don't store the one-time password in readable form
             $loginEntry['Content']['Contact details']=$user['Content']['Contact details'];
             $loginEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->insertEntry($loginEntry,FALSE);
             $this->oc['logger']->log('info','The one time passphrase was sent to "{email}", please check your emails.',['lifetime'=>'P30D','email'=>$email]);    
@@ -306,6 +308,11 @@ class Login implements \SourcePot\Datapool\Interfaces\App{
     {
         $entry=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$this->getOneTimeEntryEntryId($email),];
         $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($entry,TRUE);
+        // the clean-up job might be delayed, never accept an expired password
+        if (!empty($entry) && $entry['Expires']<=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now')){
+            $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries(['Source'=>$entry['Source'],'EntryId'=>$entry['EntryId']],TRUE);
+            return [];
+        }
         return $entry;
     }
 
