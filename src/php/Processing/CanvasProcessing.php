@@ -14,6 +14,10 @@ class CanvasProcessing implements \SourcePot\Datapool\Interfaces\Processor{
     
     private $oc=[];
     
+    // a step which was aborted without a known reason, e.g. server restart, is started again but not more often than this
+    private const MAX_STARTS_WITHOUT_RESULT=3;
+
+    private $runningStep=NULL;
     private $entryTable='';
     private $entryTemplate=[
         'Read'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_MEMBER_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
@@ -190,9 +194,28 @@ class CanvasProcessing implements \SourcePot\Datapool\Interfaces\Processor{
             $step=$this->oc['SourcePot\Datapool\Foundation\Database']->getOrderedListIndexFromEntryId(strval($ruleId));
             $canvasElement=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($canvasElement2process,TRUE);
             $processor=$canvasElement['Content']['Widgets']['Processor']??'';
-            if (isset($this->oc[$processor])){
-                $result=$this->oc[$processor]->dataProcessor($canvasElement,$isTestRun?'test':'run');
-                if ($result['cntr']['incompleteRun']??FALSE){
+            $startCount=(($settings['Params']['Step in progress']['id']??'')===strval($ruleId))?intval($settings['Params']['Step in progress']['starts']):0;
+            if ($startCount>=self::MAX_STARTS_WITHOUT_RESULT){
+                $result=$this->stepFailed($result,$canvasElement,'aborted '.$startCount.' times without a known reason');
+                $infoMsg[]='Error, step skipped...';
+                $rules2process[$ruleId]=NULL;
+            } else if (isset($this->oc[$processor])){
+                $settings['Params']['Step in progress']=['id'=>strval($ruleId),'starts'=>$startCount+1];
+                $settings=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($settings,TRUE);
+                if ($this->runningStep===NULL){register_shutdown_function([$this,'stepShutdown']);}
+                $this->runningStep=['active'=>TRUE,'ruleId'=>$ruleId,'stateSelector'=>$stateSelector,'canvasElement'=>$canvasElement];
+                $initResult=$result;
+                try{
+                    $result=$this->oc[$processor]->dataProcessor($canvasElement,$isTestRun?'test':'run');
+                    $result=is_array($result)?$result:$initResult;
+                } catch(\Throwable $e){
+                    $result=$this->stepFailed($initResult,$canvasElement,$e->getMessage());
+                }
+                $this->runningStep['active']=FALSE;
+                if ($result['cntr']['stepFailed']??FALSE){
+                    $infoMsg[]='Error, step skipped...';
+                    $rules2process[$ruleId]=NULL;
+                } else if ($result['cntr']['incompleteRun']??FALSE){
                     $infoMsg[]='Incomplete run (this step will be processed again)...';
                 } else {
                     $infoMsg[]='Completed...';
@@ -212,8 +235,41 @@ class CanvasProcessing implements \SourcePot\Datapool\Interfaces\Processor{
             break;
         }
         $settings['Content']=$rules2process;
+        $settings['Params']['Step in progress']=NULL;
         $settings=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($settings,TRUE);
         return $result;
+    }
+
+    private function stepFailed(array $result,array $canvasElement,string $msg):array
+    {
+        $this->oc['logger']->log('error','Canvas processing of "{app}", element "{element}" failed, this step was skipped: {msg}',['app'=>$canvasElement['Folder']??'','element'=>$canvasElement['Content']['Style']['Text']??'','msg'=>$msg]);
+        $result['cntr']['stepFailed']=TRUE;
+        return $this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeProcessorResult($result);
+    }
+
+    /**
+    * Called by PHP when the script ends. If a step was aborted because the time limit was exceeded, it will be processed again.
+    * After any other fatal error, the step is skipped.
+    */
+    public function stepShutdown():void
+    {
+        if (empty($this->runningStep['active'])){return;}
+        $this->runningStep['active']=FALSE;
+        $error=error_get_last();
+        if (!in_array($error['type']??0,[E_ERROR,E_CORE_ERROR,E_COMPILE_ERROR,E_USER_ERROR,E_RECOVERABLE_ERROR],TRUE)){return;}
+        \SourcePot\Datapool\Foundation\Job::prepareShutdown();
+        try{
+            $state=$this->runningStep['stateSelector'];
+            $state['Params']['Step in progress']=NULL;
+            if (!\SourcePot\Datapool\Foundation\Job::isTimeLimitError($error)){
+                $state['Content'][$this->runningStep['ruleId']]=NULL;
+                $canvasElement=$this->runningStep['canvasElement'];
+                $this->oc['logger']->log('error','Canvas processing of "{app}", element "{element}" was aborted, this step was skipped: {msg}',['app'=>$canvasElement['Folder']??'','element'=>$canvasElement['Content']['Style']['Text']??'','msg'=>$error['message']]);
+            }
+            $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($state,TRUE);
+        } catch(\Throwable $e){
+            error_log(__CLASS__.': '.$e->getMessage());
+        }
     }
 
     private function getCanvasProcessingStateSelector(array $callingElement):array|bool
