@@ -524,6 +524,15 @@ class Calendar implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool
             $style['left']=$event['x0'];
             $style['width']=$event['x1']-$event['x0']-2;
             if ($style['width']<10){$style['width']=10;}
+            if ($event['Group']!="Bank holidays"){
+                $eventType=$event['Content']['Event']['Type']??$event['Content']['Type']??'';
+                $eventType=(is_string($eventType))?strtolower(str_replace(' ','',$eventType)):'';
+                if (in_array($eventType,['todo','toto'],TRUE)){
+                    $style['background-color']='var(--red)';
+                } else if (in_array($eventType,['travel','trip'],TRUE)){
+                    $style['background-color']='var(--bgColorA)';
+                }
+            }
             $class='calendar-event';
             if (!empty($this->pageState['EntryId'])){
                 if (mb_strpos($EntryId,$this->pageState['EntryId'])!==FALSE){
