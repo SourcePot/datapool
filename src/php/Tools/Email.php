@@ -19,6 +19,10 @@ use Carbon\Carbon;
 
 class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\Interfaces\Transmitter,\SourcePot\Datapool\Interfaces\Receiver,\SourcePot\Datapool\Interfaces\HomeApp{
 
+    // in seconds, emails of the last 7 days are read repeatedly
+    private const ATTACHMENT_REGISTER_LIFETIME=2592000;
+    private const ATTACHMENT_NAME_LIFETIME=31536000;
+
     private const CONTACT_FORM=[
         'Welcome'=>'Get in touch...',
         'Recipient'=>'Recipient (typically the administrator)',
@@ -403,25 +407,59 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $entry['fileName']='message.html';
             $entry['fileContent']=$entry['html'];
             $entry['Params']['File']['MIME-Type']='text/html';
-            $entry['EntryId']=hash('sha256',$entry['fileContent'],FALSE,[]);
+            $entry['EntryId']=$this->registerAttachment($entry,$id.'|html')['entryId'];
             $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($entry);
             $context['messageEntries']++;
         }
         // attachment entries
+        $occurrences=[];
         foreach($entry['attachments'] as $attachment){
             $fileContent=$attachment->contents();
             $fileName=$attachment->filename();
             $contentIdHash=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($fileName.$fileContent,TRUE);
             $entry['fileName']=$fileName?:($contentIdHash.'.file');
             $entry['fileContent']=$fileContent;
-            $entry['Name']=$nameBase.'|'.$contentIdHash.') ['.$attachment->contentType().']';
+            // the same file might be attached more than once
+            $occurrences[$contentIdHash]=($occurrences[$contentIdHash]??0)+1;
+            $register=$this->registerAttachment($entry,$id.'|'.$occurrences[$contentIdHash]);
+            $entry['EntryId']=$register['entryId'];
+            $entry['Params']['Email']['Attachment counter']=$register['counter'];
+            $entry['Name']=$nameBase.'|'.$contentIdHash.') #'.$register['counter'].' ['.$attachment->contentType().']';
             $entry['Name']=str_replace('{Missing subject}',$entry['fileName'],$entry['Name']);
             $entry['Params']['File']['MIME-Type']=$attachment->contentType();
-            $entry['EntryId']=hash('sha256',$entry['fileContent'],FALSE,[]);
             $this->oc['SourcePot\Datapool\Foundation\Filespace']->fileContent2entry($entry);
             $context['messageEntries']++;
         }
         return $context;
+    }
+
+    /**
+    * Provides the EntryId and counter of an attachment. The counter starts with 1 for the first attachment with the same file name within the same Group and Folder.
+    * Emails are read repeatedly, the register ensures that the same attachment of the same email always gets the same EntryId and counter.
+    */
+    private function registerAttachment(array $entry,string $attachmentId):array
+    {
+        $location=[$entry['Source']??'',$entry['Group']??'',$entry['Folder']??'',$entry['fileName']];
+        $contentHash=hash('sha256',strval($entry['fileContent']));
+        $nameKey=hash('sha256',json_encode($location,JSON_INVALID_UTF8_SUBSTITUTE));
+        $key=hash('sha256',$nameKey.'|'.$attachmentId.'|'.$contentHash);
+        $register=['Class'=>__CLASS__,'EntryId'=>'attachmentRegister'];
+        $register=$this->oc['SourcePot\Datapool\Foundation\Filespace']->entryById($register,TRUE)?:$register;
+        $ids=$register['Content']['ids']??[];
+        if (isset($ids[$key])){
+            return $ids[$key];
+        }
+        $names=$register['Content']['names']??[];
+        // remove outdated items
+        $ids=array_filter($ids,function(array $item):bool{return $item['time']>time()-self::ATTACHMENT_REGISTER_LIFETIME;});
+        $names=array_filter($names,function(array $item):bool{return $item['time']>time()-self::ATTACHMENT_NAME_LIFETIME;});
+        // inbox: the first email keeps the content based EntryId, i.e. it is recognised if it was forwarded already
+        $isFirst=($entry['Source']??'')===$this->getEntryTable() && !in_array($contentHash,array_column($ids,'entryId'),TRUE);
+        $names[$nameKey]=['last'=>intval($names[$nameKey]['last']??0)+1,'time'=>time()];
+        $ids[$key]=['entryId'=>$isFirst?$contentHash:$key,'counter'=>$names[$nameKey]['last'],'time'=>time()];
+        $register['Content']=['ids'=>$ids,'names'=>$names];
+        $this->oc['SourcePot\Datapool\Foundation\Filespace']->updateEntry($register,TRUE,FALSE,FALSE);
+        return $ids[$key];
     }
 
     private function header2entry(array $entry, string $headerStr):array
