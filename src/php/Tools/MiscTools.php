@@ -459,18 +459,21 @@ final class MiscTools{
     *
     * @param array $entry Is the entry.  
     * @param array $processId Is the process id, e.g. the class with namespace and method
-    * @param boolean $isSystemCall The value is provided to access control. 
     * @param boolean $dontUpdate If true, the entry will not be updateed, e.g. equals testRun. 
+    * @param boolean $isSystemCall The value is provided to access control. 
     *
-    * @return array The resulting entry entry.
+    * @return bool TRUE if the entry was touched already, FALSE otherwise
     */
-    public function wasTouchedByClass(array $entry,string $processId,bool $dontUpdate=FALSE):bool
+    public function wasTouchedByClass(array $entry,string $processId,bool $dontUpdate=FALSE,bool $isSystemCall=FALSE):bool
     {
         if (isset($entry['Params'][$processId])){
             return TRUE;
         } else {
-            $entry['Params'][$processId]=['user'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId(),'timestamp'=>time()];
-            if (!$dontUpdate){$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry);}
+            if (!$dontUpdate){
+                // save the marker only, all other values of the entry incl. the access rights stay unchanged
+                $marker=['user'=>$this->oc['SourcePot\Datapool\Root']->getCurrentUserEntryId(),'timestamp'=>time()];
+                $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry(['Source'=>$entry['Source'],'EntryId'=>$entry['EntryId'],'Params'=>[$processId=>$marker]],$isSystemCall);
+            }
             return FALSE;
         }
     }
