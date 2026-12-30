@@ -167,7 +167,7 @@ class PdfTools{
                         } else {
                             // Other attachments will be saved as separate entries
                             $newEntry=$entry;
-                            $newEntry['fileName']=preg_replace('/[^a-zäüößA-ZÄÜÖ0-9\.]+/','_',$context['embeddedFileName']);
+                            $newEntry['fileName']=preg_replace('/[^\p{L}\p{M}0-9\.]+/u','_',mb_scrub(strval($context['embeddedFileName']),'UTF-8'));
                             $newEntry['fileContent']=$embeddedFileContent;
                             $newEntry['Name']=$pathinfo['basename'].' ['.$newEntry['fileName'].']';
                             $newEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($newEntry,['Source','Group','Folder','Name'],'0','',FALSE);
