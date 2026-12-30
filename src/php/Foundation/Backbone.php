@@ -85,6 +85,9 @@ class Backbone{
         'Spatie path to Xpdf pdftotext executable'=>'',
     ];
     
+    // default settings, which are not part of the settings file yet
+    private $missingSettings=[];
+
     public function __construct(array $oc)
     {
         $this->oc=$oc;
@@ -92,7 +95,9 @@ class Backbone{
         $settingsFile=$GLOBALS['dirs']['setup'].'Backbone/init.json';
         $settings=$oc['SourcePot\Datapool\Root']->file2arr($settingsFile);
         if (isset($settings['Content'])){
-            $this->settings=$settings['Content'];
+            // saved settings take precedence, the default is used for settings introduced by an update
+            $this->missingSettings=array_diff_key($this->settings,$settings['Content']);
+            $this->settings=$settings['Content']+$this->missingSettings;
         }
     }
 
@@ -104,6 +109,11 @@ class Backbone{
         $settings['Content']=$this->settings;
         $settings=$this->oc['SourcePot\Datapool\Foundation\Filespace']->entryByIdCreateIfMissing($settings,TRUE);
         $this->settings=$settings['Content'];
+        // add missing settings to the existing settings file, the saved values stay unchanged
+        if (!empty($this->missingSettings)){
+            $this->oc['SourcePot\Datapool\Foundation\Filespace']->updateEntry(['Class'=>__CLASS__,'EntryId'=>'init','Content'=>$this->missingSettings],TRUE);
+            $this->missingSettings=[];
+        }
     }
 
     public function init():void
