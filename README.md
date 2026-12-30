@@ -173,3 +173,7 @@ The following flowchart shows the sequence of object instantiations, method call
 Any class which implements the `SourcePot\Datapool\Interfaces\App` interface must provide a run method. The run method defines the app specific menu item, the app visibility and the method adds the app specific web page content. The following figure shows the run method of the calendar app `SourcePot\Datapool\GenericApps\Calendar→run()`. 
 
 ![Run method if an app where content is added](/assets/img/run_method.png "Run method if an app where content is added")
+
+# Contributors
+- Carsten Wallenhauer: author and maintainer
+- [Claude](https://claude.com/claude-code) (AI assistant by Anthropic): code review and bug fixes
