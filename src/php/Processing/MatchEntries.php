@@ -273,7 +273,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
 
     private function mapArr($base,$entry,$isMatch):array
     {
-        $mapResult=[];
+        $mapResult=$textColumns=[];
         $flatEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($entry);
         $mappingRulse=$base['conditionalmappingrules']??[];
         foreach($mappingRulse as $ruleId=>$rule){
@@ -288,7 +288,22 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 $value=$rule['Content']['Map value or...'];
             }
             $convertedValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($value,$rule['Content']['Target data type']);
-            $flatEntry[$rule['Content']['Target column']][$rule['Content']['Target key']]=$convertedValue;
+            $targetColumn=$rule['Content']['Target column'];
+            $targetKey=$rule['Content']['Target key'];
+            if (in_array($targetColumn,['Source','EntryId'],TRUE)){
+                // these columns identify the source entry, moving the entry would fail or affect a different entry
+                $this->oc['logger']->log('notice','Match rule "{rule}" skipped: mapping to column "{column}" is not allowed',['rule'=>$rowKey,'column'=>$targetColumn]);
+                $mapResult[$rowKey]['Result']='Skipped, target column "'.$targetColumn.'" is not allowed';
+                continue;
+            } else if (in_array($targetColumn,['Content','Params'],TRUE)){
+                // array column, an empty array column is a string within the flat entry
+                if (!is_array($flatEntry[$targetColumn]??NULL)){$flatEntry[$targetColumn]=[];}
+                $flatEntry[$targetColumn][$targetKey]=$convertedValue;
+            } else {
+                // text column, the values are joined when all rules are processed
+                $convertedValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->arr2value($convertedValue);
+                $textColumns[$targetColumn][$targetKey]=$convertedValue;
+            }
             if (is_array($convertedValue)){
                 $resultValue=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($convertedValue);
                 $resultValue=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$resultValue,'hideHeader'=>FALSE,'hideKeys'=>FALSE,'keep-element-content'=>TRUE]);
@@ -296,6 +311,11 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 $resultValue=$convertedValue;
             }
             $mapResult[$rowKey]=['Source key'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($sourceKey??''),'Value'=>$value,'Data type'=>$rule['Content']['Target data type'],'Target key'=>$rule['Content']['Target column'].' &rarr; '.$rule['Content']['Target key'],'Result'=>$resultValue];
+        }
+        // same as CalcEntries: values are sorted by "Target key" and joined by "|"
+        foreach($textColumns as $column=>$values){
+            ksort($values);
+            $flatEntry[$column]=implode('|',$values);
         }
         $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flat2arr($flatEntry);
         $entry['__MAP_ARR__']=$mapResult;
