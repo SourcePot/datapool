@@ -170,7 +170,7 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
             $placeholder='{'.$key.'}';
             $output=NULL;
             exec($cmd,$output);
-            $this->add2placeholder($placeholder,current($output));
+            $this->add2placeholder($placeholder,strval(current($output)));
             $matrix[$placeholder]=['Command'=>$cmd,'Placeholder'=>$placeholder,'Value'=>'= "'.implode("\n",$output).'"'];
         }
         $this->add2placeholder('{FTP directory}',$GLOBALS['dirs']['ftp']);
@@ -341,7 +341,7 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
         }
         // get placholder
         foreach($this->placeholder as $placeholderKey=>$placeholderValue){
-            $result['Placeholder'][$placeholderKey]=['value'=>$placeholderValue];
+            $result['Placeholder'][$placeholderKey]=['value'=>$this->text2html($placeholderValue)];
         }
         return $this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeProcessorResult($result);
     }
@@ -366,7 +366,15 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
         foreach($base['processorcommandshtml']??[] as $ruleEntryId=>$rule){
             $ruleKey=$this->oc['SourcePot\Datapool\Foundation\Database']->orderedListComps($ruleEntryId)[0];
             $command=$rule['Content']['Command (ypu can use placeholders)']??'';
-            $command=strtr($command,$this->placeholder);
+            try{
+                $command=$this->buildCommand($command);
+            } catch (\InvalidArgumentException $e){
+                // refused command: do not run this and any later command, they might depend on the result
+                $success=FALSE;
+                $this->oc['logger']->log('warning','Command "{command}" refused: {error}',['command'=>$command,'error'=>$e->getMessage()]);
+                $result['Commands'][$ruleKey]=['User'=>'','Command'=>$this->text2html($command),'Result'=>$this->text2html('Refused: '.$e->getMessage()),'Failed'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element(TRUE)];
+                break;
+            }
             if ($testRun){
                 $targetValue=['TEST RUN - Command not executed.'];
             } else {
@@ -378,8 +386,9 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
                 $targetValue=implode("\n",$targetValue);
             }
             $targetValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($targetValue,$rule['Content']['Target data type']);
-            $result['Commands'][$ruleKey]=['User'=>$this->placeholder['{Current User}'].'@'.$this->placeholder['{Hostname}'].':','Command'=>$command,'Result'=>(is_array($targetValue)?implode("\n",$targetValue):$targetValue),'Failed'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($result_code??0)];
-            $this->add2placeholder('{COMMAND_RESULT_'.$ruleKey.'}',$result['Commands'][$ruleKey]['Result']);
+            $commandResult=strval(is_array($targetValue)?implode("\n",$targetValue):$targetValue);
+            $result['Commands'][$ruleKey]=['User'=>$this->text2html(($this->placeholder['{Current User}']??'').'@'.($this->placeholder['{Hostname}']??'').':'),'Command'=>$this->text2html($command),'Result'=>$this->text2html($commandResult),'Failed'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($result_code??0)];
+            $this->add2placeholder('{COMMAND_RESULT_'.$ruleKey.'}',$commandResult);
             if (($rule['Content']['Target column']??'')==='Write to file'){
                 $fileContent=is_array($targetValue)?implode("\n",$targetValue):$targetValue;
             } else {
@@ -392,7 +401,7 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
             $mappingValue=strval($mappingRule['Content']['Value (ypu can use placeholders)']??'');
             $mappingValue=strtr($mappingValue,$this->placeholder);
             $targetValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($mappingValue,$mappingRule['Content']['Target data type']);
-            $result['Mapping'][$ruleKey]=['Key'=>$mappingRule['Content']['Target column'].' &rarr; '.$mappingRule['Content']['Target key'],'Mapping value'=>(is_array($targetValue)?implode("\n",$targetValue):$targetValue)];
+            $result['Mapping'][$ruleKey]=['Key'=>$mappingRule['Content']['Target column'].' &rarr; '.$mappingRule['Content']['Target key'],'Mapping value'=>$this->text2html(strval(is_array($targetValue)?implode("\n",$targetValue):$targetValue))];
             $this->oc['SourcePot\Datapool\Foundation\Computations']->add2combineCache($mappingRule['Content']['Combine'],$mappingRule['Content']['Target column'],$mappingRule['Content']['Target key'],$targetValue);
         }
         // move processed entries
@@ -418,6 +427,8 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
                 $result['Sample result <b>success</b>']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($targetEntry);
             }
         } else {
+            // discard the values of the failed entry, they must not be added to the next entry
+            $this->oc['SourcePot\Datapool\Foundation\Computations']->setCombineCache([]);
             $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$targetSelectorFailure,TRUE,$testRun,!empty($processorParams['Keep source entries']));
             $result['Statistics']['Entries moved (failure)']['Value']++;
             if (!isset($result['Sample result <b>failed</b>']) || mt_rand(1,100)>70){
@@ -430,7 +441,83 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
 
     private function add2placeholder(string $key,string $value):void
     {
-        $this->placeholder[$key]=escapeshellcmd($value);
+        // raw value, it is escaped by buildCommand() or text2html() depending on its use
+        $this->placeholder[$key]=$value;
+    }
+
+    private function text2html(string $text):string
+    {
+        return htmlspecialchars($text,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+    }
+
+    /**
+    * Replaces the placeholders of a command by their escaped values, i.e. each value is (part of) exactly one argument.
+    * @throws \InvalidArgumentException if a value cannot be used safely at the position of the placeholder
+    */
+    private function buildCommand(string $template):string
+    {
+        $keys=array_filter(array_map('strval',array_keys($this->placeholder)),function(string $key) use ($template):bool{
+            return $key!=='' && str_contains($template,$key);
+        });
+        if (empty($keys)){return $template;}
+        if (preg_match('/[\r\n]/',trim($template))){
+            throw new \InvalidArgumentException('a command with placeholders must be a single line');
+        }
+        $template=trim($template);
+        // longest placeholder first, the same as strtr()
+        usort($keys,function(string $a,string $b):int{return strlen($b)<=>strlen($a);});
+        $command=$quote='';
+        $isWordStart=TRUE;
+        for($i=0;$i<strlen($template);){
+            foreach($keys as $key){
+                if (substr_compare($template,$key,$i,strlen($key))!==0){continue;}
+                $value=$this->placeholder[$key];
+                if ($quote!==''){
+                    throw new \InvalidArgumentException('remove the quotes around '.$key.', they are added automatically');
+                } else if ($i>0 && ($template[$i-1]==='\\' || $template[$i-1]==='$')){
+                    throw new \InvalidArgumentException('remove the "'.$template[$i-1].'" in front of '.$key);
+                } else if ($isWordStart && str_starts_with($value,'-')){
+                    throw new \InvalidArgumentException('the value of '.$key.' starts with "-" and would be used as an option');
+                } else if (str_contains($value,"\0")){
+                    throw new \InvalidArgumentException('the value of '.$key.' contains a null byte');
+                }
+                $command.=$this->escapeArgument($value);
+                $isWordStart=$isWordStart && $value==='';
+                $i+=strlen($key);
+                continue 2;
+            }
+            $char=$template[$i];
+            if ($char==='\\' && $quote!=="'" && $i+1<strlen($template) && !$this->startsWithKey($template,$i+1,$keys)){
+                // escaped character
+                $command.=$char.$template[$i+1];
+                $isWordStart=FALSE;
+                $i+=2;
+                continue;
+            }
+            if ($quote===''){
+                if ($char==='"' || $char==="'" || $char==='`'){$quote=$char;}
+            } else if ($char===$quote){
+                $quote='';
+            }
+            $isWordStart=$quote==='' && strpbrk($char," \t;|&()<>")!==FALSE;
+            $command.=$char;
+            $i++;
+        }
+        return $command;
+    }
+
+    private function escapeArgument(string $value):string
+    {
+        // escapeshellarg() removes characters such as umlauts, if the locale is "C"
+        return PHP_OS_FAMILY==='Windows'?escapeshellarg($value):"'".str_replace("'","'\\''",$value)."'";
+    }
+
+    private function startsWithKey(string $template,int $offset,array $keys):bool
+    {
+        foreach($keys as $key){
+            if (substr_compare($template,$key,$offset,strlen($key))===0){return TRUE;}
+        }
+        return FALSE;
     }
 }
 ?>

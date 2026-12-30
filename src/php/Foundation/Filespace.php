@@ -824,7 +824,8 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
                     $zipStatistic['folder'][$i]=$folder;
                 } else {
                     // is file
-                    $entry['fileName']=preg_replace('/[^a-zäüößA-ZÄÜÖ0-9\.]+/','_',$fileName);
+                    // keep all letters incl. accents saved as separate characters, mb_scrub() because invalid UTF-8 would lead to an empty name
+                    $entry['fileName']=preg_replace('/[^\p{L}\p{M}0-9\.]+/u','_',mb_scrub($fileName,'UTF-8'));
                     $entry['fileContent']=$zip->getFromIndex($i);
                     if ($entry['fileContent']===FALSE){
                         // e.g. damaged or encrypted archive

@@ -278,8 +278,9 @@ class User implements \SourcePot\Datapool\Interfaces\HomeApp{
         } else if ($template===10){
             $abstract='{{ICON}}';
         }
-        // compile html
-        $abstract=$this->template2string($abstract??'',$user);
+        // compile html, template 2 and wrapped results are html, all other templates are plain text
+        $isHtml=$template===2 || !empty($arr['wrapResult']);
+        $abstract=$this->template2string($abstract??'',$user,$isHtml);
         if (!empty($arr['wrapResult'])){
             $wrapper=$arr['wrapResult'];
             $wrapper['element-content']=$abstract;
@@ -289,23 +290,28 @@ class User implements \SourcePot\Datapool\Interfaces\HomeApp{
         return $abstract;
     }
     
-    private function template2string(string $template='Hello {{key}}...',array $arr=['key'=>'world']):string
+    private function template2string(string $template='Hello {{key}}...',array $arr=['key'=>'world'],bool $isHtml=FALSE):string
     {
         // add content
         $flatArr=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($arr);
-        foreach($flatArr as $flatArrKey=>$flatArrValue){
-            $template=str_replace('{{'.$flatArrKey.'}}',(string)$flatArrValue,$template);
-        }
-        // clean-up
-        $template=preg_replace('/{{[^}]+}}/u','',$template);
+        // single pass, i.e. placeholders within the values are not replaced, unknown placeholders are removed
+        $template=preg_replace_callback('/{{([^}]+)}}/',function(array $match) use ($flatArr,$isHtml):string{
+            $value=strval($flatArr[$match[1]]??'');
+            // the icon is html already
+            return ($isHtml && $match[1]!=='ICON')?htmlspecialchars($value,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8'):$value;
+        },$template);
         $template=trim($template,' ,;.|');
         return $template;
     }
 
     public function ownerAbstract(array $arr):string
     {
-        $template=$arr['selector']['template']??2;
+        $template=intval($arr['selector']['template']??2);
         $html=$this->userAbstract($arr['selector']['Owner']??\SourcePot\Datapool\Root::NULL_STRING,$template);
+        if ($template!==2 && $template!==10){
+            // plain text templates
+            $html=htmlspecialchars($html,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8',FALSE);
+        }
         $arr['tag']='div';
         $arr['element-content']=$html;
         $arr['keep-element-content']=TRUE;

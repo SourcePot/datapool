@@ -281,6 +281,7 @@ class Access{
         // create html
         $user=$this->oc['SourcePot\Datapool\Root']->getCurrentUser();
         $owner=$this->oc['SourcePot\Datapool\Foundation\User']->userAbstract($entry['Owner']??'',1);
+        $owner=htmlspecialchars($owner,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8',FALSE);
         $readAccess=$this->oc['SourcePot\Datapool\Foundation\Access']->access($entry,'Read');
         $writeAccess=$this->oc['SourcePot\Datapool\Foundation\Access']->access($entry,'Write');
         $userRols=$this->oc['SourcePot\Datapool\Foundation\Access']->rightsHtml(['selector'=>$user],'Privileges');

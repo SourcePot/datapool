@@ -163,6 +163,9 @@ final class Root{
         $this->oc['logger']=$this->configureMonologLogger($this->oc['logger']);
         $this->emptyLoggerCache();
         $this->builderProgress[hrtime(TRUE)]='logger initialized';
+        // must run before the init methods, some of them use the current user
+        $this->refreshCurrentUser();
+        $this->builderProgress[hrtime(TRUE)]='Current user refreshed';
         // invoke init methoods
         foreach($this->oc as $classWithNamespace=>$obj){
             if ($classWithNamespace===__CLASS__ || $classWithNamespace==='logger' || $classWithNamespace==='logger_1'){continue;}
@@ -208,6 +211,22 @@ final class Root{
             // get user from session
             $this->currentUser=$_SESSION['currentUser'];
         }
+    }
+
+    /**
+    * This method reloads a logged-in user from the database, i.e. changed privileges and deleted accounts take effect with the next request
+    */
+    private function refreshCurrentUser():void
+    {
+        $entryId=strval($this->currentUser['EntryId']??'');
+        if ($entryId==='' || str_starts_with($entryId,'ANONYM_')){return;}
+        $selector=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$entryId];
+        $user=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector,TRUE);
+        if (empty($user)){
+            // account does not exist anymore -> anonymous user
+            $_SESSION['currentUser']=[];
+        }
+        $this->updateCurrentUser($user);
     }
 
     public function getCurrentUser():array
@@ -814,21 +833,34 @@ final class Root{
         return TRUE;
     }
 
+    /**
+    * @return string The IP address of the visitor or its hash. If the web application is behind a proxy, the proxy addresses must be listed in ../src/setup/trustedProxies.json, e.g. ["10.0.0.5"]
+    */
     public function getIP(bool $hashOnly=TRUE, string $salt=''):string
     {
-        if (array_key_exists('HTTP_X_FORWARDED_FOR',$_SERVER)){
-            $ip=$_SERVER["HTTP_X_FORWARDED_FOR"];
-        } else if (array_key_exists('REMOTE_ADDR',$_SERVER)){
-            $ip=$_SERVER["REMOTE_ADDR"];
-        } else if (array_key_exists('HTTP_CLIENT_IP',$_SERVER)){
-            $ip=$_SERVER["HTTP_CLIENT_IP"];
+        $ip=strval($_SERVER['REMOTE_ADDR']??'');
+        // X-Forwarded-For can be set by any visitor, it is used only if the request comes from a trusted proxy
+        $trustedProxies=$this->getTrustedProxies();
+        if (in_array($ip,$trustedProxies,TRUE)){
+            // each proxy adds an address at the end: the last one which is not a trusted proxy is the visitor
+            foreach(array_reverse(explode(',',strval($_SERVER['HTTP_X_FORWARDED_FOR']??''))) as $forwardedIp){
+                $forwardedIp=trim($forwardedIp);
+                if (!filter_var($forwardedIp,FILTER_VALIDATE_IP)){break;}
+                $ip=$forwardedIp;
+                if (!in_array($ip,$trustedProxies,TRUE)){break;}
+            }
         }
-        if (empty($ip)){
+        if ($ip===''){
             return 'empty';
-        } else if ($hashOnly){
-            $ip=hash('sha256',$ip.$salt,FALSE);
         }
-        return $ip;
+        return $hashOnly?hash('sha256',$ip.$salt,FALSE):$ip;
+    }
+
+    private function getTrustedProxies():array
+    {
+        $file=$GLOBALS['dirs']['setup'].'trustedProxies.json';
+        $proxies=is_file($file)?json_decode(strval(file_get_contents($file)),TRUE):[];
+        return is_array($proxies)?$proxies:[];
     }
 
     public function getLoadAvg():array

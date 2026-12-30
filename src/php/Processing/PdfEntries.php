@@ -296,14 +296,12 @@ class PdfEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $settings=['pdfparams'=>[],'pdfplaceholder'=>[],'pdfrules'=>[]];
         $settings=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2settings(__CLASS__,__FUNCTION__,$callingElement,$settings);
         // loop through source entries and parse these entries
-        $this->oc['SourcePot\Datapool\Foundation\Database']->resetStatistic();
-        $result=[];
+        // entries are always moved, i.e. the time limit is always active
+        $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun);
         if (is_file($this->sampleTargetFile)){
             unlink($this->sampleTargetFile);
         }
         // loop through entries
-        $maxProcTime=(current($settings['pdfparams'])['Content']['Keep source entries'])?0:\SourcePot\Datapool\Foundation\DataExplorer::MAX_PROC_TIME;
-        $timeLimit=$testRun?\SourcePot\Datapool\Foundation\DataExplorer::MAX_TEST_TIME:$maxProcTime;
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($callingElement['Content']['Selector'],TRUE) as $sourceEntry){
             $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->updateProcessorResult($result,$sourceEntry);
             if ($result['cntr']['timeLimitReached']){
@@ -318,13 +316,44 @@ class PdfEntries implements \SourcePot\Datapool\Interfaces\Processor{
     private function pdfEntry(array $settings,array $sourceEntry,array $result,bool $testRun,$callingElement):array
     {
         $params=current($settings['pdfparams']);
-        // get target entry and file
-        $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$settings['entryTemplates'][$params['Content']['Target']],TRUE,$testRun);
-        if ($testRun){
-            $targetFile=$this->sampleTargetFile;
-        } else {
-            $targetFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($targetEntry);
+        // create the pdf first, the source entry must not be moved if this fails
+        try{
+            $pdfContent=$this->getPdfContent($settings,$sourceEntry,$callingElement);
+        } catch(\Throwable $e){
+            $result['Statistics']['Entries moved (failure)']['Value']++;
+            $this->oc['logger']->log('warning','"{class}&rarr;{function}()": creating the pdf for entry "{name}" failed, the entry was not moved: "{error}"',['class'=>__CLASS__,'function'=>__FUNCTION__,'name'=>$sourceEntry['Name'],'error'=>$e->getMessage()]);
+            return $result;
         }
+        if ($testRun){
+            file_put_contents($this->sampleTargetFile,$pdfContent);
+            $result['Statistics']['Entries moved (success)']['Value']++;
+            return $result;
+        }
+        // move entry, errors are logged by the called method
+        $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$settings['entryTemplates'][$params['Content']['Target']]??[],TRUE);
+        $moveContext=$targetEntry['moveEntryOverwriteTarget']??['saveError'=>TRUE];
+        if (!empty($moveContext['fileError']) || !empty($moveContext['saveError']) || !empty($moveContext['noWriteAccess'])){
+            $result['Statistics']['Entries moved (failure)']['Value']++;
+            return $result;
+        }
+        $targetFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($targetEntry);
+        file_put_contents($targetFile,$pdfContent);
+        clearstatcache();
+        // pdf file data
+        $targetEntry['Params']['File']=[];
+        $targetEntry['Params']['File']['Uploaded']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime();
+        $targetEntry['Params']['File']['Size']=filesize($targetFile);
+        $targetEntry['Params']['File']['Name']=preg_replace('/[^0-9a-zA-Z]/','_',$targetEntry['Name']);
+        $targetEntry['Params']['File']['Extension']='pdf';
+        $targetEntry['Params']['File']['MIME-Type']='application/pdf';
+        $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($targetEntry,TRUE);
+        $result['Statistics']['Entries moved (success)']['Value']++;
+        return $result;
+    }
+
+    private function getPdfContent(array $settings,array $sourceEntry,array $callingElement):string
+    {
+        $params=current($settings['pdfparams']);
         // process rules
         $pageContent=['header'=>[],'content'=>[],'footer'=>[]];
         $flatSourceEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($sourceEntry);
@@ -357,24 +386,12 @@ class PdfEntries implements \SourcePot\Datapool\Interfaces\Processor{
             } else {
                 $pdf->SetFont($rule['font'],$rule['fontStyle'],$rule['fontSize']);
                 $pdf->SetXY($rule['x-pos [mm]'],$rule['y-pos [mm]']);
-                $rule['text']=iconv('UTF-8','windows-1252',$rule['text']);
+                $rule['text']=\SourcePot\Datapool\Tools\PdfDoc::utf8ToPdf(strval($rule['text']));
                 $rule['text']=preg_replace('/{{[^{}]+}}/','',$rule['text']);
                 $pdf->MultiCell($rule['width [mm]'],$rule['height [mm]'],$rule['text'],0,$rule['alignment']);
             }
         }
-        if (is_file($targetFile)){
-            unlink($targetFile);
-        }
-        $pdf->Output('F',$targetFile);
-        // pdf file data
-        $targetEntry['Params']['File']=[];
-        $targetEntry['Params']['File']['Uploaded']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime();
-        $targetEntry['Params']['File']['Size']=filesize($targetFile);
-        $targetEntry['Params']['File']['Name']=preg_replace('/[^0-9a-zA-Z]/','_',$targetEntry['Name']);
-        $targetEntry['Params']['File']['Extension']='pdf';
-        $targetEntry['Params']['File']['MIME-Type']='application/pdf';
-        $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($targetEntry,TRUE);
-        return $result;
+        return $pdf->Output('S');
     }
     
 }

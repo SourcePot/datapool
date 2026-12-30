@@ -21,7 +21,7 @@ class DelayEntries implements \SourcePot\Datapool\Interfaces\Processor{
     ];
         
     private const CONTENT_STRUCTURE_RULES=[
-        'Operation'=>['method'=>'select','excontainer'=>TRUE,'keep-element-content'=>TRUE,'value'=>'or','options'=>['||'=>'OR','&&'=>'AND','xor'=>'XOR',]],
+        'Operation'=>['method'=>'select','excontainer'=>TRUE,'keep-element-content'=>TRUE,'value'=>'||','options'=>['||'=>'OR','&&'=>'AND','xor'=>'XOR',]],
         'Trigger'=>['method'=>'select','excontainer'=>TRUE,'keep-element-content'=>TRUE,'value'=>'','options'=>[]],
     ];
 
@@ -189,21 +189,24 @@ class DelayEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 continue;
             }
             // processing
-            if (isset($triggerActive)){
-                $prevTriggerActive=$triggerActive;
-                $prevTriggerActiveBoolStyling=$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($prevTriggerActive);
-                $operation=self::CONTENT_STRUCTURE_RULES['Operation']['options'][$rule['Content']['Operation']];
-            } else {
-                $prevTriggerActiveBoolStyling='';
-                $operation='';
-                $prevTriggerActive=$this->oc['SourcePot\Datapool\Foundation\Signals']->isActiveTrigger($triggerId,TRUE);
-            }
             $triggerActive=$this->oc['SourcePot\Datapool\Foundation\Signals']->isActiveTrigger($triggerId,TRUE);
+            if (isset($conditionsMet)){
+                // combine the trigger with the result of all previous rules
+                $prevResultBoolStyling=$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($conditionsMet);
+                $operationKey=$rule['Content']['Operation']??'||';
+                $operationKey=isset(self::CONTENT_STRUCTURE_RULES['Operation']['options'][$operationKey])?$operationKey:'||';
+                $operation=self::CONTENT_STRUCTURE_RULES['Operation']['options'][$operationKey];
+                $conditionsMet=boolval($this->oc['SourcePot\Datapool\Foundation\Computations']->isTrue($conditionsMet,$triggerActive,$operationKey));
+            } else {
+                // first rule, there is nothing to combine
+                $prevResultBoolStyling='';
+                $operation='';
+                $conditionsMet=boolval($triggerActive);
+            }
             $triggerActiveBoolStyling=$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($triggerActive,['element-content'=>$triggerName]);
-            $conditionsMet=$this->oc['SourcePot\Datapool\Foundation\Computations']->isTrue($prevTriggerActive,$triggerActive,$rule['Content']['Operation']);
             $conditionsMetBoolStyling=$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($conditionsMet);
             // create result
-            $result['Delaying statistics'][$rowKey]=['Prev. trigger'=>$prevTriggerActiveBoolStyling,'Operation'=>$operation,'Trigger'=>$triggerActiveBoolStyling,'Conditions met'=>$conditionsMetBoolStyling];
+            $result['Delaying statistics'][$rowKey]=['Prev. result'=>$prevResultBoolStyling,'Operation'=>$operation,'Trigger'=>$triggerActiveBoolStyling,'Conditions met'=>$conditionsMetBoolStyling];
             $trigger2reset[]=$triggerId;
         }
         // reset trigger

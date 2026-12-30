@@ -332,7 +332,10 @@ class ParseEntries implements \SourcePot\Datapool\Interfaces\Processor{
         } else {
             // parse multiple entries sections
             $combineCacheBackup=$this->oc['SourcePot\Datapool\Foundation\Computations']->getCombineCache();
+            $lastEntryIndex=array_key_last($sections['multipleEntries']);
             foreach($sections['multipleEntries'] as $entryIndex=>$newEntrySections){
+                // the source incl. attached file is required until the last entry is processed
+                $keepSource=$entryIndex!==$lastEntryIndex;
                 $parsingFailed=FALSE;
                 $entryParserResult=[];
                 $this->oc['SourcePot\Datapool\Foundation\Computations']->setCombineCache($combineCacheBackup);
@@ -344,7 +347,7 @@ class ParseEntries implements \SourcePot\Datapool\Interfaces\Processor{
                     }
                     // check if parser failed
                     if ($parserResult['failed']){
-                        $result=$this->finalizeFailedEntry($result,$sourceEntry,$base,$params,$testRun);
+                        $result=$this->finalizeFailedEntry($result,$sourceEntry,$base,$params,$testRun,$keepSource);
                         $parsingFailed=TRUE;
                         break;
                     }
@@ -354,8 +357,7 @@ class ParseEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 $multipleEntry=$this->oc['SourcePot\Datapool\Foundation\Computations']->combineAll([]); 
                 if ($parsingFailed){continue;}
                 // create result entry
-                $isLastSection=(count($newEntrySections)-1)===$entryIndex;
-                $goodEntry=$this->finalizeEntry($base,$flatSourceEntry,[$multipleEntry],$testRun,!$isLastSection);
+                $goodEntry=$this->finalizeEntry($base,$flatSourceEntry,[$multipleEntry],$testRun,$keepSource);
                 if (empty($testRun) && !empty($params['Attached file on success'])){
                     $this->oc['SourcePot\Datapool\Foundation\Database']->removeFileFromEntry($goodEntry);
                 }            
@@ -371,11 +373,11 @@ class ParseEntries implements \SourcePot\Datapool\Interfaces\Processor{
         return $result;
     }
 
-    private function finalizeFailedEntry($result,$sourceEntry,$base,$params,$testRun):array
+    private function finalizeFailedEntry($result,$sourceEntry,$base,$params,$testRun,bool $keepSource=FALSE):array
     {
         $result['Statistics']['Entries moved (failure)']['Value']++;
         $sourceEntry=$this->oc['SourcePot\Datapool\Foundation\Computations']->combineAll($sourceEntry);
-        $failedEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$base['entryTemplates'][$params['Target on failure']],TRUE,$testRun);
+        $failedEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$base['entryTemplates'][$params['Target on failure']],TRUE,$testRun,$keepSource);
         $this->oc['SourcePot\Datapool\Tools\MiscTools']->add2hitStatistics($failedEntry,'failed');
         if (!isset($result['Sample result (failure)']) || mt_rand(1,100)>80){
             $result['Sample result (failure)']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($failedEntry);
