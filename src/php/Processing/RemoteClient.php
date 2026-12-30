@@ -300,18 +300,21 @@ class RemoteClient implements \SourcePot\Datapool\Interfaces\Processor,\SourcePo
                 $entry['Date']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('@'.($entry['Content']['Status']['timestamp']['@value']??time()));
                 $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->updateEntry($entry,TRUE);
                 $this->updateSignalsFromEntry($entry,$entryType);
-                $this->distributeClientEntries($entry);
+                $this->distributeClientEntries($entry,intval($clientRequest['lifetime']??0));
             }
         }
         return $this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($clientSetting??[],self::ONEDIMSEPARATOR);
     }
 
-    private function distributeClientEntries(array $entry)
+    /**
+    * @param int $lifetime Is the lifetime in seconds requested by the client, if it is not positive the default is used
+    */
+    private function distributeClientEntries(array $entry,int $lifetime=0)
     {
         // baseEntryId -> clientParams containing that baseEntryId -> get linked CanvasElements
         $entryIdComps=explode('_',$entry['EntryId']);
         $RemoteClientParamsSelector=['Source'=>$this->getEntryTable(),'Content'=>'%'.$entryIdComps[0].'%'];
-        $expiresTimestamp=time()+intval($flatEntry['lifetime']??self::ENTRY_EXPIRATION_SEC);
+        $expiresTimestamp=time()+(($lifetime>0)?$lifetime:self::ENTRY_EXPIRATION_SEC);
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($RemoteClientParamsSelector,TRUE) as $paramsEntry){
             // Name of params entry is EntryId of CanvasElement | clientParams -> CanvasElement
             $canvasElementSelector=['Source'=>$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->getEntryTable(),'EntryId'=>$paramsEntry['Name']];
