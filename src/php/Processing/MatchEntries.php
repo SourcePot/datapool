@@ -82,8 +82,8 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
             return TRUE;
         } else {
             return match($action){
-                'run'=>$this->runMatchEntries($callingElement,$testRunOnly=FALSE),
-                'test'=>$this->runMatchEntries($callingElement,$testRunOnly=TRUE),
+                'run'=>$this->runMatchEntries($callingElement,FALSE),
+                'test'=>$this->runMatchEntries($callingElement,TRUE),
                 'widget'=>$this->getMatchEntriesWidget($callingElement),
                 'settings'=>$this->getMatchEntriesSettings($callingElement),
                 'info'=>$this->getMatchEntriesInfo($callingElement),
@@ -125,7 +125,6 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         foreach($result as $caption=>$matrix){
             $appArr=['html'=>$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'hideHeader'=>FALSE,'hideKeys'=>FALSE,'keep-element-content'=>TRUE,'caption'=>$caption])];
             $appArr['icon']=$caption;
-            if ($caption==='Matching'){$appArr['open']=TRUE;}
             $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app($appArr);
         }
         $arr['wrapperSettings']=['style'=>['width'=>'fit-content']];
@@ -148,8 +147,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
     }
     
     private function matchingParams($callingElement){
-        $return=['html'=>'','Parameter'=>[],'result'=>[]];
-        if (empty($callingElement['Content']['Selector']['Source'])){return $return;}
+        if (empty($callingElement['Content']['Selector']['Source'])){return '';}
         $contentStructure=self::CONTENT_STRUCTURE_PARAMS;
         $contentStructure['Match type']['options']=$this->oc['SourcePot\Datapool\Foundation\Computations']->getMatchTypes();
         // add to match element to content structur
@@ -160,7 +158,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $contentStructure['Match with column']+=$matchElement['Content']['Selector']??[];
         $contentStructure=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeContentStructure($contentStructure,$callingElement);
         // get calling element and add content structure
-        $arr=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2arr(__CLASS__,__FUNCTION__,$callingElement,TRUE);
+        $arr=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2arr(__CLASS__,__FUNCTION__,$callingElement);
         $arr['contentStructure']=$contentStructure;
         $arr['caption']='Select column to match and the success/failure targets';
         $arr['noBtns']=TRUE;
@@ -179,7 +177,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $contentStructure=self::CONTENT_STRUCTURE_RULES;
         $contentStructure=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeContentStructure($contentStructure,$callingElement);
         // get calling element and add content structure
-        $arr=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2arr(__CLASS__,__FUNCTION__,$callingElement,TRUE);
+        $arr=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2arr(__CLASS__,__FUNCTION__,$callingElement);
         $arr['contentStructure']=$contentStructure;
         $arr['caption']='Map on match rules';
         return $this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->entryListEditor($arr);
@@ -191,6 +189,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         // loop through source entries and parse these entries
         $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun,current($base['matchingparams'])['Content']['Keep source entries']??FALSE);
         $result['Matches']=[];
+        $base['bestMatchKey']=$this->getBestMatchKey($base);
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($callingElement['Content']['Selector'],TRUE) as $entry){
             $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->updateProcessorResult($result,$entry);
             if ($result['cntr']['timeLimitReached']){
@@ -202,6 +201,19 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         return $this->oc['SourcePot\Datapool\Foundation\DataExplorer']->finalizeProcessorResult($result);
     }
     
+    /**
+    * Column label of the "Matches" table, it is the same for all entries and only needs to be created once per run
+    */
+    private function getBestMatchKey(array $base):string
+    {
+        $params=current($base['matchingparams'])['Content']??[];
+        if (empty($params['Match with'])){return 'Best match';}
+        $canvasElement=current($this->oc['SourcePot\Datapool\Foundation\DataExplorer']->getCanvasElements(__CLASS__,$params['Match with']));
+        if (empty($canvasElement)){return 'Best match';}
+        $flatMatchKey=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($params['Match with column']??'');
+        return 'Best match<br/>'.$canvasElement['Content']['Style']['Text'].'['.$flatMatchKey.']';
+    }
+
     private function matchEntry($base,$entry,$result,$testRun){
         $params=current($base['matchingparams']);
         if (!isset($base['entryTemplates'][$params['Content']['Match success']]) || !isset($base['entryTemplates'][$params['Content']['Match failure']])){
@@ -209,7 +221,6 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
             $result['Statistics']['errors']['Value']++;
             return $result;
         }
-        $bestMatchCanvasElement=current($this->oc['SourcePot\Datapool\Foundation\DataExplorer']->getCanvasElements(__CLASS__,$params['Content']['Match with']));
         $flatEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($entry);
         // get best match
         $needle=$flatEntry[$params['Content']['Column to match']]??'__NO_VALUE__';
@@ -217,56 +228,28 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
         // process best match
         $probability=round(100*$bestMatch['Content']['match']['probability']);
         $entry['Params']['Processed'][__CLASS__]=$probability;
-        $bestMatchKey='Best match';
-        if ($bestMatchCanvasElement){
-            $flatMatchKey=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($params['Content']['Match with column']??'');
-            $bestMatchKey.='<br/>'.$bestMatchCanvasElement['Content']['Style']['Text'].'['.$flatMatchKey.']';
+        $isMatch=intval($params['Content']['Match probability'])<$probability;
+        $mappingCaption=($isMatch)?'On match mapping (sample)':'No match mapping (sample)';
+        $sampleCaption=($isMatch)?'Sample result <b>Match</b>':'Sample result <b>No match</b>';
+        $targetId=$params['Content'][($isMatch)?'Match success':'Match failure'];
+        $takeSample=(mt_rand(0,100)>70) || empty($result[$mappingCaption]);
+        if ($isMatch && !empty($params['Content']['Combine content'])){
+            $entry['Content']=array_merge($entry['Content'],$bestMatch['Content']);
         }
-        if (intval($params['Content']['Match probability'])<$probability){
-            // successful match
-            $takeSample=(mt_rand(0,100)>70) || empty($result['On match mapping (sample)']);
-            if (!empty($params['Content']['Combine content'])){
-                $entry['Content']=array_merge($entry['Content'],$bestMatch['Content']);
-            }
-            $entry=$this->mapArr($base,$entry,TRUE);
-            if ($takeSample){
-                $result['On match mapping (sample)']=$entry['__MAP_ARR__'];
-                unset($entry['__MAP_ARR__']);
-            }
-            $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($entry,$base['entryTemplates'][$params['Content']['Match success']],TRUE,$testRun,$params['Content']['Keep source entries']);
-            if ($takeSample){
-                $matchEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2entry($entry??[]);
-                $result['Sample result <b>Match</b>']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($matchEntry);
-            }
-            $result['Statistics']['Entries moved (success)']['Value']++;
-            if (count($result['Matches'])<self::MAX_TABLE_LENGTH){
-                $flatBestMatch=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($bestMatch);
-                if (isset($flatBestMatch[$params['Content']['Match with column']])){
-                    $result['Matches'][$needle]=[$bestMatchKey=>$flatBestMatch[$params['Content']['Match with column']],'Match [%]'=>$probability,'Match'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element(TRUE)];
-                }
-            }
-        } else {
-            // failed match
-            $takeSample=(mt_rand(0,100)>70) || empty($result['No match mapping (sample)']);
-            $entry=$this->mapArr($base,$entry,FALSE);
-            if ($takeSample){
-                $result['No match mapping (sample)']=$entry['__MAP_ARR__'];
-                unset($entry['__MAP_ARR__']);
-            }
-            $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($entry,$base['entryTemplates'][$params['Content']['Match failure']],TRUE,$testRun,$params['Content']['Keep source entries']);
-            if ($takeSample){
-                $noMatchEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2entry($entry??[]);
-                $result['Sample result <b>No match</b>']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($noMatchEntry);
-            }
-            $result['Statistics']['Entries moved (failure)']['Value']++;
-            if (count($result['Matches'])<self::MAX_TABLE_LENGTH){
-                $flatBestMatch=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($bestMatch);
-                if (isset($flatBestMatch[$params['Content']['Match with column']])){
-                    $result['Matches'][$needle]=[$bestMatchKey=>$flatBestMatch[$params['Content']['Match with column']],'Match [%]'=>$probability,'Match'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element(FALSE)];
-                } else {
-                    $result['Matches'][$needle]=[$bestMatchKey=>'','Match [%]'=>0,'Match'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element(FALSE)];
-                }
-            }
+        $entry=$this->mapArr($base,$entry,$isMatch);
+        if ($takeSample){$result[$mappingCaption]=$entry['__MAP_ARR__'];}
+        unset($entry['__MAP_ARR__']);
+        $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($entry,$base['entryTemplates'][$targetId],TRUE,$testRun,$params['Content']['Keep source entries']);
+        if ($takeSample){
+            $sampleEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2entry($entry);
+            $result[$sampleCaption]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($sampleEntry);
+        }
+        $result['Statistics'][($isMatch)?'Entries moved (success)':'Entries moved (failure)']['Value']++;
+        if (count($result['Matches'])<self::MAX_TABLE_LENGTH){
+            $flatBestMatch=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($bestMatch);
+            $matchValue=$flatBestMatch[$params['Content']['Match with column']]??NULL;
+            if ($isMatch && $matchValue===NULL){return $result;}
+            $result['Matches'][$needle]=[$base['bestMatchKey']=>$matchValue??'','Match [%]'=>($matchValue===NULL)?0:$probability,'Match'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($isMatch)];
         }
         return $result;
     }
@@ -310,7 +293,7 @@ class MatchEntries implements \SourcePot\Datapool\Interfaces\Processor{
             } else {
                 $resultValue=$convertedValue;
             }
-            $mapResult[$rowKey]=['Source key'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($sourceKey??''),'Value'=>$value,'Data type'=>$rule['Content']['Target data type'],'Target key'=>$rule['Content']['Target column'].' &rarr; '.$rule['Content']['Target key'],'Result'=>$resultValue];
+            $mapResult[$rowKey]=['Source key'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatKey2label($sourceKey??''),'Value'=>$value,'Data type'=>$rule['Content']['Target data type'],'Target key'=>$targetColumn.' &rarr; '.$targetKey,'Result'=>$resultValue];
         }
         // same as CalcEntries: values are sorted by "Target key" and joined by "|"
         foreach($textColumns as $column=>$values){
