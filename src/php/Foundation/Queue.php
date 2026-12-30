@@ -253,6 +253,18 @@ class Queue implements \SourcePot\Datapool\Interfaces\Job{
         }
     }
 
+    /**
+    * Removes the provided entryIds from the store, i.e. these entries can be processed again
+    */
+    public function idStoreRemove(string $storeId, array $entryIds):void
+    {
+        $entry=$this->oc['SourcePot\Datapool\Foundation\Database']->hasEntry($this->getIdStoreSelector($storeId),TRUE);
+        if (empty($entry)){return;}
+        $Content=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json(array_diff_key($entry['Content'],array_flip($entryIds)));
+        $sql="UPDATE `".$this->getEntryTable()."` SET `Content`=:Content WHERE `EntryId`=:EntryId;";
+        $this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[':Content'=>$Content,':EntryId'=>$entry['EntryId']]);
+    }
+
     public function idStoreReset(string $storeId)
     {
         $selector=$this->getIdStoreSelector($storeId);

@@ -14,6 +14,8 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
 
     private $oc=[];
     private $biblio;
+    // result of the last enrichEntries() call: were entries transferred, did a transfer fail
+    private $transfer=['done'=>FALSE,'failed'=>FALSE];
 
     private const CONTENT_STRUCTURE_PARAMS=[
         'OPS method'=>['method'=>'select','excontainer'=>TRUE,'value'=>'SourcePot\OPS\Biblio|legal','options'=>self::METHOD_OPTIONS,'keep-element-content'=>TRUE],
@@ -139,8 +141,6 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
 
     public function getEnrichEntriesWidgetHtml($arr){
         $arr['html']=$arr['html']??'';
-        $credentials=$this->getCredentialsSetting()['Content'];
-        $this->biblio=new \SourcePot\OPS\Biblio($credentials['appName'],$credentials['consumerKey'],$credentials['consumerSecretKey']);
         // command processing
         $result=[];
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing(__CLASS__,__FUNCTION__);
@@ -210,6 +210,9 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
     }
     
     public function runEnrichEntries($callingElement,$testRun=1){
+        // is required by runs started by the widget as well as by the canvas processing
+        $credentials=$this->getCredentialsSetting()['Content'];
+        $this->biblio=new \SourcePot\OPS\Biblio($credentials['appName'],$credentials['consumerKey'],$credentials['consumerSecretKey']);
         $base=['mergingparams'=>[],'mergingrules'=>[],'processId'=>$callingElement['EntryId']];
         $base=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->callingElement2settings(__CLASS__,__FUNCTION__,$callingElement,$base);
         // loop through source entries and parse these entries
@@ -217,6 +220,7 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $result=['Statistics'=>['Itmes already processed and skipped'=>['value'=>0]]];
         // loop through entries
         $requestCounter=0;
+        $keepSource=!empty(current($base['getenrichentriesparamshtml'])['Content']['Keep source entries']);
         $selector=$callingElement['Content']['Selector'];
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,TRUE) as $sourceEntry){
             if (empty($sourceEntry['Params']['File']['SpreadsheetIteratorClass'])){
@@ -224,7 +228,7 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
                     $result['Statistics']['Itmes already processed and skipped']['value']++;
                     continue;
                 }
-                $result=$this->enrichEntries($base,$sourceEntry,$result,$testRun);
+                $result=$this->enrichEntries($base,$sourceEntry,$result,$testRun,$keepSource);
                 if ($testRun==0){
                     $this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreAdd($callingElement['EntryId'],$sourceEntry['EntryId']);
                 }    
@@ -233,21 +237,34 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 sleep(1);
             } else {
                 [$iteratorClass,$iteratorMethod]=$this->oc['SourcePot\Datapool\Tools\XLStools']->getIteratorClassMethod($sourceEntry);
+                $doneId=$sourceEntry['EntryId'].'_transferDone';
+                $failedId=$sourceEntry['EntryId'].'_transferFailed';
+                $idStoreIds=[$doneId,$failedId];
                 // 0 = first worksheet
                 foreach($this->oc[$iteratorClass]->$iteratorMethod($sourceEntry,0) as $rowIndex=>$rowArr){
                     $idStoreId=$sourceEntry['EntryId'].'_'.$rowIndex;
+                    $idStoreIds[]=$idStoreId;
                     if ($this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreHasId($callingElement['EntryId'],$idStoreId)){
                         $result['Statistics']['Itmes already processed and skipped']['value']++;
                         continue;
                     }
                     $sourceEntry['Params']['File']['Spreadsheet']=$rowArr;
-                    $result=$this->enrichEntries($base,$sourceEntry,$result,$testRun);
+                    // the spreadsheet is required until the last row is processed
+                    $result=$this->enrichEntries($base,$sourceEntry,$result,$testRun,TRUE);
                     if ($testRun==0){
                         $this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreAdd($callingElement['EntryId'],$idStoreId);
+                        if ($this->transfer['done']){$this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreAdd($callingElement['EntryId'],$doneId);}
+                        if ($this->transfer['failed']){$this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreAdd($callingElement['EntryId'],$failedId);}
                     }
                     $requestCounter++;
                     if ($requestCounter>=self::MAX_REQUEST_COUNT_PER_RUN){break 2;}
                     sleep(1);
+                }
+                // all rows are processed -> remove the spreadsheet, each target entry has a copy of the file
+                if ($testRun==0 && !$keepSource && $this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreHasId($callingElement['EntryId'],$doneId) && !$this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreHasId($callingElement['EntryId'],$failedId)){
+                    $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries(['Source'=>$sourceEntry['Source'],'EntryId'=>$sourceEntry['EntryId']],TRUE);
+                    // a new spreadsheet with the same name must not be skipped
+                    $this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreRemove($callingElement['EntryId'],$idStoreIds);
                 }
             }
         }
@@ -257,7 +274,8 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
         return $result;
     }
     
-    public function enrichEntries($base,$sourceEntry,$result,$testRun){
+    public function enrichEntries($base,$sourceEntry,$result,$testRun,bool $keepSource=TRUE){
+        $this->transfer=['done'=>FALSE,'failed'=>FALSE];
         $params=current($base['getenrichentriesparamshtml'])['Content'];
         $flatSourceEntry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($sourceEntry);
         // get application/publication number
@@ -284,20 +302,22 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
             // application
             $documents=$this->biblio->legal($applicationPublication);
             if (isset($documents['error'])){
-                $targetSelector=$base['entryTemplates'][$params['Target on failure']];
+                $targetSelector=$base['entryTemplates'][$params['Target on failure']]??[];
                 $sourceEntry[$params['Map result values to']][self::ENRICHMENT_KEY]=$documents;
-                $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$targetSelector,TRUE,$testRun,$params['Keep source entries']??FALSE);
+                $targetEntry=$this->transferEntry($sourceEntry,$targetSelector,$testRun,$keepSource);
                 // result creation
                 if (!isset($result['Sample result (failure)']) || mt_rand(0,100)>90){
                     $result['Sample result (failure)']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($targetEntry);
                 }
                 $result['Applications/publications'][$applicationPublication]=['OK'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element(empty($documents['error']))];
             } else {
-                $targetSelector=$base['entryTemplates'][$params['Target']];        
+                $targetSelector=$base['entryTemplates'][$params['Target']]??[];
+                $lastKey=array_key_last($documents);
                 foreach($documents as $key=>$legalArr){
-                    $targetSelector[$params['Map result key to']]=$key;
+                    if (!empty($targetSelector)){$targetSelector[$params['Map result key to']]=$key;}
                     $sourceEntry[$params['Map result values to']][self::ENRICHMENT_KEY]=$legalArr;
-                    $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$targetSelector,TRUE,$testRun,$params['Keep source entries']??FALSE);
+                    // the source incl. attached file is required until the last document is saved
+                    $targetEntry=$this->transferEntry($sourceEntry,$targetSelector,$testRun,$keepSource || $key!==$lastKey || $this->transfer['failed']);
                     // result creation
                     if (!isset($result['Sample result (success)']) || mt_rand(0,100)>90){
                         $result['Sample result (success)']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2matrix($targetEntry);
@@ -307,6 +327,16 @@ class OPSEnrichEntries implements \SourcePot\Datapool\Interfaces\Processor{
             }
         }
         return $result;
+    }
+
+    private function transferEntry(array $sourceEntry,array $targetSelector,$testRun,bool $keepSource):array
+    {
+        // errors are logged by the called method
+        $targetEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->moveEntryOverwriteTarget($sourceEntry,$targetSelector,TRUE,$testRun,$keepSource);
+        $context=$targetEntry['moveEntryOverwriteTarget']??['saveError'=>TRUE];
+        $failed=!empty($context['fileError']) || !empty($context['saveError']) || !empty($context['noWriteAccess']);
+        $this->transfer[$failed?'failed':'done']=TRUE;
+        return $targetEntry;
     }
 
     private function renewAccessToken($credentials):array
