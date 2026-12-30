@@ -1009,6 +1009,8 @@ class HTMLbuilder{
         if (empty($arr['selector'])){
             return '';
         }
+        // The selector is untrusted request data: keep the entry reference only, so that the entry is always loaded with the user's Read rights
+        $arr['selector']=['Source'=>$arr['selector']['Source']??'','EntryId'=>$arr['selector']['EntryId']??''];
         if (empty($arr['excontainer'])){
             // called through js.php, the request may lack any of these keys
             $settingsTemplate=['method'=>'presentEntry','classWithNamespace'=>'SourcePot\Datapool\Tools\HTMLbuilder'];

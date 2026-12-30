@@ -273,10 +273,14 @@ class Container{
         $btnHtml=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','element-content'=>'Copy','title'=>'Copy to all other available languages','hasCover'=>TRUE,'style'=>[],'key'=>['copy'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction']]);
         $btnHtml.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','element-content'=>'Reset','title'=>'Replave by template','hasCover'=>TRUE,'style'=>[],'key'=>['reset'],'callingClass'=>$arr['callingClass'],'callingFunction'=>$arr['callingFunction']]);
         $formData=$this->oc['SourcePot\Datapool\Foundation\Element']->formProcessing($arr['callingClass'],$arr['callingFunction']);
-        $arr['selector']=$this->updateDoc($arr['selector'],isset($formData['cmd']['copy']),isset($formData['cmd']['reset']));
+        // updateDoc() writes as system call, i.e. the rights for the copy and reset commands need to be checked here
+        $isContentAdmin=$this->oc['SourcePot\Datapool\Foundation\Access']->isContentAdmin();
+        $copy=$isContentAdmin && isset($formData['cmd']['copy']);
+        $reset=$isContentAdmin && isset($formData['cmd']['reset']);
+        $arr['selector']=$this->updateDoc($arr['selector'],$copy,$reset);
         // create first md-entry if none exists and provide preview 
         $arr['settings']=['style'=>['width'=>'100vw','max-width'=>'100%']];
-        if ($this->oc['SourcePot\Datapool\Foundation\Access']->isContentAdmin()){
+        if ($isContentAdmin){
             $arr['html']=$btnHtml;
         }
         $arr=$this->oc['SourcePot\Datapool\Tools\MediaTools']->getPreview($arr);

@@ -14,6 +14,11 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     
     private const APP_ACCESS='ALL_MEMBER_R';
 
+    private const FEED_TIMEOUT=60;          // seconds
+    private const MEDIA_MAX_SIZE=52428800;  // 50 MB
+    private const MEDIA_TIMEOUT=30;         // seconds
+    private const MEDIA_MAX_REDIRECTS=5;
+
     private const SECTIONS=[
         // German
         'DE - Aktuelles'=>'DE - Aktuelles',
@@ -125,7 +130,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             // if loading the feed fails, it must not block the other feeds
             $this->jobVarsOnError=$vars;
             $this->jobVarsOnError['URLs2do'][$key]=NULL;
-            $this->loadFeed($urlsEntry);
+            $vars['Feed cache'][$key]=$this->loadFeed($urlsEntry,$vars['Feed cache'][$key]??[]);
             $vars['Feed URL processed']=$urlsEntry['Content']['URL'];
             $vars['html']='<h3>Processed: '.$urlsEntry['Content']['URL'].'</h3>';
             // remove from to do list
@@ -158,7 +163,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $arr['toReplace']['{{explorer}}']=$this->oc['SourcePot\Datapool\Foundation\Explorer']->getExplorer(__CLASS__,['addEntry'=>FALSE,'editEntry'=>FALSE,'settingsEntry'=>FALSE,'setRightsEntry'=>FALSE]);
             $selector=$this->oc['SourcePot\Datapool\Tools\NetworkTools']->getPageState(__CLASS__);
             $html='';
-            foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Date',FALSE) as $entry){
+            foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Date',FALSE,FALSE,FALSE,['EntryId']) as $entry){
                 $html.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'div','keep-element-content'=>TRUE,'element-content'=>($entry['rowIndex']+1),'function'=>'loadEntry','source'=>$entry['Source'],'entry-id'=>$entry['EntryId'],'class'=>'feeds','style'=>['clear'=>'both']]);
             }
             $arr['toReplace']['{{content}}']=$html;
@@ -183,20 +188,37 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     
     }
 
-    private function loadFeed(array $urlEntry):void
+    /**
+    * Loads a feed and stores its items. If the server reports that the feed is unchanged, only the lifetime of the stored items is extended.
+    * @param array $cache Is the return value of the last call for this feed
+    * @return array|null The cache for the next call or NULL if the feed must be loaded completely next time
+    */
+    private function loadFeed(array $urlEntry,array $cache=[]):?array
     {
+        $newCache=NULL;
+        $settingsHash=hash('sha256',json_encode([$urlEntry['Content']['URL']??'',$urlEntry['Content']['Section']??'',$urlEntry['Content']['Visibility']??'']));
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__]+$urlEntry['Content'];
         if (empty($urlEntry['Content']['URL'])){
             $this->oc['logger']->log('notice','Function "{class} &rarr; {function}()" failed because the url is empty.',$context);
         } else {
             $client = new \GuzzleHttp\Client();
             try {
-                $response=$client->request('GET',$urlEntry['Content']['URL'],['connect_timeout' => 10]);
+                $headers=$this->getConditionalHeaders($cache,$settingsHash);
+                $response=$client->request('GET',$urlEntry['Content']['URL'],['connect_timeout'=>10,'timeout'=>self::FEED_TIMEOUT,'headers'=>$headers]);
+                if ($headers && $response->getStatusCode()===304){
+                    $expires=$this->getItemExpires();
+                    $this->oc['SourcePot\Datapool\Foundation\Database']->updateEntries($this->cache2selector($cache),['Expires'=>$expires],TRUE);
+                    $cache['Expires']=$expires;
+                    return $cache;
+                }
                 $body=((string)$response->getBody());
                 $feed=$this->oc['SourcePot\Datapool\Tools\MiscTools']->xml2arr($body);
                 if ($feed){
-                    $header=$response->getHeaders();
-                    $this->storeFeed($feed,$header);
+                    $stored=$this->storeFeed($feed);
+                    $validators=['ETag'=>$response->getHeaderLine('ETag'),'Last-Modified'=>$response->getHeaderLine('Last-Modified')];
+                    if ($stored && array_filter($validators)){
+                        $newCache=$stored+$validators+['settingsHash'=>$settingsHash];
+                    }
                 }
             } catch (\GuzzleHttp\Exception\RequestException $e) {
                 if ($e->hasResponse()) {
@@ -209,11 +231,46 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                     $context['msg'] = $e->getMessage();
                     $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" failed with request error: {msg}.',$context);
                 }
+            } catch (\GuzzleHttp\Exception\GuzzleException $e) {
+                // e.g. ConnectException, which is no RequestException
+                $context['msg'] = $e->getMessage();
+                $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" failed with connection error: {msg}.',$context);
             }
         }
+        return $newCache;
     }
 
-    private function storeFeed(array $feed, array $header):int
+    private function getItemExpires():string
+    {
+        return $this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','PT2H');
+    }
+
+    /**
+    * @return array Selector for the items stored or extended by the last call, items dropped from the feed earlier have an older Expires date
+    */
+    private function cache2selector(array $cache):array
+    {
+        return ['Source'=>$this->entryTable,'Group'=>$cache['Group'],'Folder'=>$cache['Folder'],'Expires>='=>$cache['Expires']];
+    }
+
+    /**
+    * @return array Request headers asking for the feed only if it has changed. Empty if the settings were changed or the stored items are (almost) expired.
+    */
+    private function getConditionalHeaders(array $cache,string $settingsHash):array
+    {
+        if (empty($cache['Group']) || empty($cache['Folder']) || empty($cache['Expires']) || ($cache['settingsHash']??'')!==$settingsHash){
+            return [];
+        }
+        if ($cache['Expires']<=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','PT5M') || $this->oc['SourcePot\Datapool\Foundation\Database']->getRowCount($this->cache2selector($cache),TRUE)===0){
+            return [];
+        }
+        return array_filter(['If-None-Match'=>$cache['ETag']??'','If-Modified-Since'=>$cache['Last-Modified']??'']);
+    }
+
+    /**
+    * @return array Group, Folder and Expires of the stored items or an empty array if the feed was not stored completely
+    */
+    private function storeFeed(array $feed):array
     {
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'url'=>$this->currentUrlEntryContent['URL'],'itemCount'=>0,'errors'=>[]];
         // get feed items
@@ -231,7 +288,11 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $items=$feed['item'];
         } else {
             $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" feed processing failed, key "channel → item/entry" missing for "{url}".',$context);
-            return $context['itemCount'];
+            return [];
+        }
+        // a feed with a single item provides the item itself instead of a list
+        if (!empty($items) && (!is_array($items) || !isset($items[0]))){
+            $items=[$items];
         }
         // get feed data
         if ($hasChannelKey){
@@ -246,7 +307,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             'Group'=>$this->currentUrlEntryContent['Section']??'EN - News',
             'Folder'=>$feed['title']??'Title missing',
             'Read'=>$this->currentUrlEntryContent['Visibility'],
-            'Write'=>'ALL_R',
+            'Write'=>'ALL_CONTENTADMIN_R',
             'Owner'=>'SYSTEM',
             'Content'=>[],
             'Params'=>[
@@ -259,7 +320,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                     ],
                 'Feed item'=>[],
             ],
-            'Expires'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','PT2H'),
+            'Expires'=>$this->getItemExpires(),
         ];
         // create entries from items
         $tmpDir=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getTmpDir();
@@ -280,29 +341,32 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             }
             $entry=$entryTemplate;
             $entry['Content']=$item;
-            $entry['Name']=$item['Subject'];
+            $entry['Name']=$item['Subject']??mb_substr($item['Message']??$link??'Title missing',0,100);
             if (isset($link)){
-                $entry['Params']['Feed item']['Item link']=['tag'=>'a','href'=>$link,'element-content'=>'Open','title'=>$entry['Content']['Subject'],'target'=>'_blank','class'=>'btn'];
+                $entry['Params']['Feed item']['Item link']=['tag'=>'a','href'=>$link,'element-content'=>'Open','title'=>$entry['Name'],'target'=>'_blank','class'=>'btn'];
             }
+            $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($entry,['Source','Group','Folder','Name'],'0','',FALSE);
             $tmpFile='';
             if (isset($src)){
                 // create file name from url
-                $urlComps=parse_url($src);
+                $urlComps=parse_url($src)?:[];
                 parse_str($urlComps['query']??'',$queryArr);
-                $fileNameComps=pathinfo($urlComps['path']);
+                $fileNameComps=pathinfo($urlComps['path']??'');
                 $entry['Params']['Feed item']['Item media query']=$queryArr;
                 $fileName=preg_replace('/[^A-Za-z0-9]/','_',$entry['Name']??'Entry Name missing');
                 // store media file
                 // the extension comes from the feed url and the tmp dir is public: never keep an executable extension
                 $tmpExtension=$this->oc['SourcePot\Datapool\Foundation\Filespace']->safePublicExtension($fileNameComps['extension']??'','file');
-                $tmpFile=$tmpDir.$fileName.'.'.$tmpExtension;
-                $fileContent=file_get_contents($src);
+                // the query is ignored because it might change with each request
+                $mediaSource=($urlComps['host']??'').($urlComps['path']??'');
+                $entry['Params']['Feed item']['Item media source']=$mediaSource;
+                $fileContent=($this->hasMedia($entry,$mediaSource))?'':$this->loadMedia($src);
                 if (!empty($fileContent)){
+                    $tmpFile=$tmpDir.$fileName.'.'.$tmpExtension;
                     file_put_contents($tmpFile,$fileContent);
                 }
             }
             // finalize entry
-            $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->addEntryId($entry,['Source','Group','Folder','Name'],'0','',FALSE);
             if (is_file($tmpFile)){
                 $this->oc['SourcePot\Datapool\Foundation\Filespace']->file2entry($tmpFile,$entry,FALSE,TRUE);
             } else {
@@ -313,8 +377,90 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         if (!empty($context['errors'])){
             $context['errors']=implode(', ',$context['errors']);
             $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" feed processing for "{url}" finished with errors: {errors}.',$context);
+            return [];
         }
-        return $context['itemCount'];
+        if ($context['itemCount']===0){return [];}
+        return ['Group'=>$entryTemplate['Group'],'Folder'=>$entryTemplate['Folder'],'Expires'=>$entryTemplate['Expires']];
+    }
+
+    /**
+    * @return bool TRUE if the media file of the feed item was already stored by an earlier run
+    */
+    private function hasMedia(array $entry,string $mediaSource):bool
+    {
+        $selector=['Source'=>$entry['Source'],'EntryId'=>$entry['EntryId']];
+        if (!is_file($this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($selector))){return FALSE;}
+        $existingEntry=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector,TRUE);
+        return ($existingEntry['Params']['Feed item']['Item media source']??NULL)===$mediaSource;
+    }
+
+    /**
+    * Downloads a media file linked by a feed. The url comes from outside and must not be trusted:
+    * only http(s) is allowed and the server must have a public IP address, both is checked for each redirect too.
+    * @return string The file content or an empty string if the download was refused or failed
+    */
+    private function loadMedia(string $url):string
+    {
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'mediaUrl'=>$url,'msg'=>'too many redirects'];
+        try {
+            $client=new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\CurlHandler())]);
+            $uri=new \GuzzleHttp\Psr7\Uri($url);
+            for($request=0;$request<=self::MEDIA_MAX_REDIRECTS;$request++){
+                $ip=$this->getPublicIp($uri);
+                if ($ip===''){
+                    $context['msg']='"'.$uri.'" is not a public http(s) address';
+                    break;
+                }
+                $port=$uri->getPort()??($uri->getScheme()==='https'?443:80);
+                $response=$client->request('GET',$uri,[
+                    'connect_timeout'=>10,
+                    'timeout'=>self::MEDIA_TIMEOUT,
+                    'proxy'=>'',                // a proxy would resolve the host name again
+                    'allow_redirects'=>FALSE,   // redirects are followed by this loop
+                    'curl'=>[
+                        // connect to the checked IP address only, the host name is not resolved again
+                        CURLOPT_RESOLVE=>['*:'.$port.':'.$ip],
+                        CURLOPT_NOPROGRESS=>FALSE,
+                        CURLOPT_XFERINFOFUNCTION=>fn($ch,int $size,int $loaded):int=>intval(max($size,$loaded)>self::MEDIA_MAX_SIZE),
+                    ],
+                ]);
+                if ($response->getStatusCode()<300){
+                    return (string)$response->getBody();
+                }
+                $uri=\GuzzleHttp\Psr7\UriResolver::resolve($uri,new \GuzzleHttp\Psr7\Uri($response->getHeaderLine('Location')));
+            }
+        } catch (\GuzzleHttp\Exception\GuzzleException|\InvalidArgumentException $e) {
+            $context['msg']=$e->getMessage();
+        }
+        $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" did not load "{mediaUrl}": {msg}',$context);
+        return '';
+    }
+
+    /**
+    * @return string The IP address of the host or an empty string if the uri is not http(s) or any of its addresses is not public
+    */
+    private function getPublicIp(\Psr\Http\Message\UriInterface $uri):string
+    {
+        $host=trim($uri->getHost(),'[]');
+        if (!in_array($uri->getScheme(),['http','https'],TRUE) || $host===''){
+            return '';
+        }
+        if (filter_var($host,FILTER_VALIDATE_IP)){
+            $ips=[$host];
+        } else {
+            $ips=gethostbynamel($host)?:array_column(@dns_get_record($host,DNS_AAAA)?:[],'ipv6');
+        }
+        foreach($ips as $ip){
+            if (!filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_NO_PRIV_RANGE|FILTER_FLAG_NO_RES_RANGE|FILTER_FLAG_GLOBAL_RANGE)){
+                return '';
+            }
+            // public IPv6 addresses start with 2 or 3, others might contain an internal IPv4 address
+            if (str_contains($ip,':') && !in_array(bin2hex(inet_pton($ip))[0],['2','3'],TRUE)){
+                return '';
+            }
+        }
+        $ip=$ips[0]??'';
+        return str_contains($ip,':')?'['.$ip.']':$ip;
     }
 
     private function mapArray(array $in, $mapping):array
@@ -342,7 +488,12 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     private function getFeedDate(string $dateTimeString):array
     {
         $dateTimeArr=['string'=>$dateTimeString];
-        $dateTime=new \DateTime($dateTimeString);
+        try{
+            $dateTime=new \DateTime($dateTimeString);
+        } catch(\Exception $e){
+            // an invalid date must not stop the processing of the feed
+            $dateTime=new \DateTime('now');
+        }
         $dateTime->setTimeZone(new \DateTimeZone(\SourcePot\Datapool\Root::DB_TIMEZONE));
         $dateTimeArr['DB_TIMEZONE']=$dateTime->format('Y-m-d H:i:s');
         return $dateTimeArr;
@@ -366,7 +517,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $processId=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($targetSelector);
         $targetSelector=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arrRemoveEmpty($targetSelector);
         foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator(['Source'=>$this->entryTable],TRUE,'Read','Date') as $feedItem){
-            if ($this->oc['SourcePot\Datapool\Tools\MiscTools']->wasTouchedByClass($feedItem,$processId,FALSE)){
+            if ($this->oc['SourcePot\Datapool\Tools\MiscTools']->wasTouchedByClass($feedItem,$processId,FALSE,TRUE)){
                 // feed entry was already processed
                 $context['Already processed an skipped']++;                    
             } else {
@@ -419,13 +570,17 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $_SESSION[__CLASS__]['userItems']=[];
         $user=$this->oc['SourcePot\Datapool\Root']->getCurrentUser();
         $selector=['Source'=>$this->entryTable];
-        $selectors[]=$selector+['Name'=>'%'.$user['Content']['Address']['Town'].'%'];
-        $tags=preg_split('/[,;|\f\t\n\v\r]+/',$user['Content']['Contact details']['My tags']??'');
+        $selectors=[];
+        $town=trim($user['Content']['Address']['Town']??'');
+        if ($town!==''){$selectors[]=$selector+['Name'=>'%'.$town.'%'];}
+        $tags=preg_split('/[,;|\f\t\n\v\r]+/',$user['Content']['Misc']['My tags']??'');
         foreach($tags as $tag){
             $tag=trim($tag);
             if (mb_strlen($tag)<3){continue;}
             $selectors[]=$selector+['Content'=>'%'.$tag.'%'];
         }
+        // neither town nor tags -> latest news
+        if (empty($selectors)){$selectors[]=$selector;}
         foreach($selectors as $id=>$selector){
             foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($selector,FALSE,'Read','Date',FALSE,10,0) as $entry){
                 $_SESSION[__CLASS__]['userItems'][$entry['EntryId']]=['Source'=>$this->getEntryTable(),'EntryId'=>$entry['EntryId'],'SelectorId'=>$id];
@@ -465,7 +620,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     {
         $selector=['Source'=>$this->entryTable,'Content'=>'%'.$query.'%'];
         if (!empty($language)){
-            $selector['Folder']=strtoupper($language).' - %';
+            $selector['Group']=strtoupper($language).' - %';
         }
         $index=0;
         $entries=[];
