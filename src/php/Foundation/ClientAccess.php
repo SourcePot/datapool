@@ -244,16 +244,20 @@ class ClientAccess implements \SourcePot\Datapool\Interfaces\Job{
     private function checkToken(array $data):array
     {
         $data['answer']['error']='Invalid grant';
-        $tokenSelector=['Source'=>$this->entryTable,'Name'=>mb_substr($data['Authorization'],7),'Expires>'=>date('Y-m-d H:i:s')];
-        $tokenSelector['ipFailedNeedle']=$this->getFailedNeedle();
-        if ($this->tooManyFailedTokenChecks($tokenSelector['ipFailedNeedle'])){
+        $accessToken=mb_substr($data['Authorization'],7);
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'ipFailedNeedle'=>$this->getFailedNeedle()];
+        if ($this->tooManyFailedTokenChecks($context['ipFailedNeedle'])){
             $this->oc['logger']->log('info','{class}&rarr;{function}() IP blocked',['class'=>__CLASS__,'function'=>__FUNCTION__]);
             return $data;
-        } else if (mb_strlen($tokenSelector['Name'])!==64){
+        } else if (preg_match('/^[A-Za-z0-9]{64}$/D',$accessToken)!==1){
+            // tokens are created by getRandomString(64), anything else (e.g. the SQL wildcards % and _) must not reach the database
             $data['answer']['error']='Invalid token';
         } else {
             // ip valid, check token
+            $tokenSelector=['Source'=>$this->entryTable,'Group'=>'Client token','Name'=>$accessToken,'Expires>'=>date('Y-m-d H:i:s')];
             foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($tokenSelector,TRUE) as $token){
+                // the database compares case-insensitively, the token must match exactly
+                if (!hash_equals($token['Name'],$accessToken)){continue;}
                 $data['answer']=$token['Content'];
                 $data['answer']['owner']=$token['Owner'];
                 unset($data['answer']['access_token']);
@@ -264,7 +268,7 @@ class ClientAccess implements \SourcePot\Datapool\Interfaces\Job{
                 return $data;
             }
         }
-        $this->oc['logger']->log('warning','{class}&rarr;{function}() {ipFailedNeedle}: '.$data['answer']['error'],$tokenSelector);
+        $this->oc['logger']->log('warning','{class}&rarr;{function}() {ipFailedNeedle}: '.$data['answer']['error'],$context);
         return $data;
     }
 

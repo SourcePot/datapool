@@ -76,7 +76,7 @@ class Files implements \SourcePot\Datapool\Interfaces\Receiver,\SourcePot\Datapo
         } else {
             $this->oc['logger']->log('notice','Canvas element settings missing');    
         }
-        $result=['Files found'=>0,'Files uploaded'=>0,'Files removed from upload dir'=>0];
+        $result=['Files found'=>0,'Files uploaded'=>0,'Files removed from upload dir'=>0,'Files failed'=>0];
         $files=scandir($GLOBALS['dirs']['ftp']);
         foreach($files as $index=>$filename){
             if (strlen($filename)<3){continue;}
@@ -92,8 +92,16 @@ class Files implements \SourcePot\Datapool\Interfaces\Receiver,\SourcePot\Datapo
                 $entry['Folder']=$fileArr['extension'];
                 $entry['Name']=$fileArr['basename'];
                 $entry['EntryId']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getHash($fileArr);
+                $failedFileCount=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getFailedFileCount();
                 $entry=$this->oc['SourcePot\Datapool\Foundation\Filespace']->file2entry($file,$entry,FALSE,TRUE);
-                unlink($file);
+                if ($failedFileCount===$this->oc['SourcePot\Datapool\Foundation\Filespace']->getFailedFileCount()){
+                    $result['Files uploaded']++;
+                    $result['Files removed from upload dir']+=intval(unlink($file));
+                } else {
+                    // never delete a file which was not saved, next run will try again
+                    $result['Files failed']++;
+                    $this->oc['logger']->log('error','Import of file "{file}" failed, the file is kept in the upload directory',['file'=>$file]);
+                }
             }
             $result['Files found']++;
         }
@@ -211,10 +219,10 @@ class Files implements \SourcePot\Datapool\Interfaces\Receiver,\SourcePot\Datapo
         $targetFile=$GLOBALS['dirs']['ftp'].$fileName.'.'.$fileExtension;
         $attachment=$this->oc['SourcePot\Datapool\Foundation\Filespace']->selector2file($entry);
         if (is_file($attachment)){
-            return $this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($attachment,$targetFile,0774)['inserted files'];
+            return intval($this->oc['SourcePot\Datapool\Foundation\Filespace']->tryCopy($attachment,$targetFile,0774));
         } else {
             $fileContent=((empty($entry['Content']))?$entry:$entry['Content'])?:[];
-            $fileContent=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json($$fileContent);
+            $fileContent=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json($fileContent);
             return intval(file_put_contents($targetFile,$fileContent));
         }        
     }

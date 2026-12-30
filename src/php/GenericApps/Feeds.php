@@ -105,6 +105,13 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $this->oc['SourcePot\Datapool\Foundation\Explorer']->getGuideEntry($this->urlSelector);
     }
 
+    private $jobVarsOnError=NULL;
+
+    public function getJobVarsOnError():?array
+    {
+        return $this->jobVarsOnError;
+    }
+
     public function job(array $vars):array
     {
         if (empty($vars['URLs2do'])){
@@ -115,6 +122,9 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         }
         foreach($vars['URLs2do'] as $key=>$urlsEntry){
             $this->currentUrlEntryContent=$urlsEntry['Content'];
+            // if loading the feed fails, it must not block the other feeds
+            $this->jobVarsOnError=$vars;
+            $this->jobVarsOnError['URLs2do'][$key]=NULL;
             $this->loadFeed($urlsEntry);
             $vars['Feed URL processed']=$urlsEntry['Content']['URL'];
             $vars['html']='<h3>Processed: '.$urlsEntry['Content']['URL'].'</h3>';

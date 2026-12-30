@@ -31,6 +31,9 @@ class RemoteClient implements \SourcePot\Datapool\Interfaces\Processor,\SourcePo
 
     private const ONEDIMSEPARATOR='||';
 
+    // Entry columns a client is allowed to set, all other columns are set by the server
+    private const CLIENT_FIELDS=['Group','Folder','Name','Content','Params'];
+
     private $oc=[];
     
     private $entryTable='';
@@ -266,7 +269,12 @@ class RemoteClient implements \SourcePot\Datapool\Interfaces\Processor,\SourcePo
                 continue;
             }
             $flatEntryTemplate['EntryId']=$flatEntryTemplate['EntryId'].'_'.strtolower($entryType);
-            $flatEntry=array_merge($flatEntryTemplate,$flatEntries[$entryType]);
+            // accept only whitelisted fields from the client
+            $clientFields=array_filter($flatEntries[$entryType],function($flatKey){
+                return in_array(explode(self::ONEDIMSEPARATOR,(string)$flatKey)[0],self::CLIENT_FIELDS,TRUE);
+            },ARRAY_FILTER_USE_KEY);
+            // server values are merged last, i.e. the client can't override Source, EntryId, Owner, Read, Write or Expires
+            $flatEntry=array_merge($clientFields,$flatEntryTemplate);
             $entry=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flat2arr($flatEntry,self::ONEDIMSEPARATOR);
             if ($entryType==='Settings'){
                 // create settings entry

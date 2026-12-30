@@ -233,8 +233,8 @@ class Queue implements \SourcePot\Datapool\Interfaces\Job{
             $entry=$existingEntry;
             $entry['Content'][$EntryId]=time();
             $Content=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json($entry['Content']);
-            $sql="UPDATE `".$this->getEntryTable()."` SET `Content`='".$Content."' WHERE `EntryId`='".$entry['EntryId']."';";
-            $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[]);
+            $sql="UPDATE `".$this->getEntryTable()."` SET `Content`=:Content WHERE `EntryId`=:EntryId;";
+            $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[':Content'=>$Content,':EntryId'=>$entry['EntryId']]);
         } else {
             $entry['Content']=[$EntryId=>time()];
             $entry['Params']['lifetime']=(empty($lifetime))?self::ID_STORE_ENTRYID_LIFETIME:$lifetime;
@@ -256,8 +256,8 @@ class Queue implements \SourcePot\Datapool\Interfaces\Job{
     public function idStoreReset(string $storeId)
     {
         $selector=$this->getIdStoreSelector($storeId);
-        $sql=$sql="DELETE FROM `".$selector['Source']."` WHERE `EntryId`='".$selector['EntryId']."';";
-        $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[]);
+        $sql="DELETE FROM `".$selector['Source']."` WHERE `EntryId`=:EntryId;";
+        $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[':EntryId'=>$selector['EntryId']]);
     }
 
     public function idStoreCleanup(array $vars):array
@@ -275,8 +275,8 @@ class Queue implements \SourcePot\Datapool\Interfaces\Job{
                 }
             }
             $Content=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2json($idStore['Content']);
-            $sql="UPDATE `".$this->getEntryTable()."` SET `Content`='".$Content."' WHERE `EntryId`='".$idStore['EntryId']."';";
-            $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[]);
+            $sql="UPDATE `".$this->getEntryTable()."` SET `Content`=:Content WHERE `EntryId`=:EntryId;";
+            $stmt=$this->oc['SourcePot\Datapool\Foundation\Database']->executeStatement($sql,[':Content'=>$Content,':EntryId'=>$idStore['EntryId']]);
         }
         return $vars;
     }
