@@ -12,6 +12,14 @@ namespace SourcePot\Datapool\Tools;
 
 class PdfDoc extends \FPDF{
     
+    // letters missing in the character set of the pdf standard fonts, used if the php extension intl is not available
+    private const REPLACEMENT_LETTERS=[
+        'Ą'=>'A','Ă'=>'A','Ā'=>'A','Ć'=>'C','Č'=>'C','Ď'=>'D','Đ'=>'D','Ę'=>'E','Ě'=>'E','Ē'=>'E','Ė'=>'E','Ğ'=>'G','Ģ'=>'G','İ'=>'I','Ī'=>'I','Į'=>'I','Ķ'=>'K','Ł'=>'L','Ľ'=>'L','Ļ'=>'L','Ń'=>'N','Ň'=>'N','Ņ'=>'N',
+        'Ő'=>'O','Ō'=>'O','Ř'=>'R','Ŕ'=>'R','Ś'=>'S','Ş'=>'S','Ș'=>'S','Ť'=>'T','Ţ'=>'T','Ț'=>'T','Ů'=>'U','Ű'=>'U','Ū'=>'U','Ų'=>'U','Ź'=>'Z','Ż'=>'Z',
+        'ą'=>'a','ă'=>'a','ā'=>'a','ć'=>'c','č'=>'c','ď'=>'d','đ'=>'d','ę'=>'e','ě'=>'e','ē'=>'e','ė'=>'e','ğ'=>'g','ģ'=>'g','ı'=>'i','ī'=>'i','į'=>'i','ķ'=>'k','ł'=>'l','ľ'=>'l','ļ'=>'l','ń'=>'n','ň'=>'n','ņ'=>'n',
+        'ő'=>'o','ō'=>'o','ř'=>'r','ŕ'=>'r','ś'=>'s','ş'=>'s','ș'=>'s','ť'=>'t','ţ'=>'t','ț'=>'t','ů'=>'u','ű'=>'u','ū'=>'u','ų'=>'u','ź'=>'z','ż'=>'z',
+    ];
+
     private $header=[];
     private $footer=[];
     private $logo=FALSE;
@@ -94,6 +102,30 @@ class PdfDoc extends \FPDF{
         $this->footer=$footer;
     }
     
+    /**
+    * The pdf standard fonts support the character set windows-1252 only, other characters are replaced by a similar letter or "?"
+    */
+    public static function utf8ToPdf(string $text):string
+    {
+        $text=mb_scrub($text,'UTF-8');
+        if (class_exists('\Normalizer')){
+            $text=\Normalizer::normalize($text)?:$text;
+        }
+        return preg_replace_callback('/[^\x00-\x7F]/u',function(array $match):string{
+            $char=mb_convert_encoding($match[0],'Windows-1252','UTF-8');
+            if ($char!=='?'){
+                return $char;
+            } else if (isset(self::REPLACEMENT_LETTERS[$match[0]])){
+                return self::REPLACEMENT_LETTERS[$match[0]];
+            } else if (preg_match('/^\p{M}$/u',$match[0])){
+                // combining accent
+                return '';
+            }
+            $ascii=function_exists('transliterator_transliterate')?strval(transliterator_transliterate('Any-Latin; Latin-ASCII',$match[0])):'';
+            return preg_match('/^[\x20-\x7E]+$/',$ascii)?$ascii:'?';
+        },$text);
+    }
+
     // Page header
     function Header()
     {
@@ -105,7 +137,7 @@ class PdfDoc extends \FPDF{
             } else { 
                 $this->SetFont($rule['font'],$rule['fontStyle'],$rule['fontSize']);
                 $this->SetXY($rule['x-pos [mm]'],$rule['y-pos [mm]']);
-                $rule['text']=iconv('UTF-8','windows-1252',$rule['text']);
+                $rule['text']=self::utf8ToPdf(strval($rule['text']));
                 $rule['text']=str_replace('[[pageNumber]]',strval($this->PageNo()),$rule['text']);
                 $rule['text']=preg_replace('/{{[^{}]+}}/','',$rule['text']);
                 $this->Cell($rule['width [mm]'],$rule['height [mm]'],$rule['text'],0,0,$rule['alignment']);
@@ -124,7 +156,7 @@ class PdfDoc extends \FPDF{
             } else { 
                 $this->SetFont($rule['font'],$rule['fontStyle'],$rule['fontSize']);
                 $this->SetXY($rule['x-pos [mm]'],$rule['y-pos [mm]']);
-                $rule['text']=iconv('UTF-8','windows-1252',$rule['text']);
+                $rule['text']=self::utf8ToPdf(strval($rule['text']));
                 $rule['text']=str_replace('[[pageNumber]]',strval($this->PageNo()),$rule['text']);
                 $rule['text']=preg_replace('/{{[^{}]+}}/','',$rule['text']);
                 $this->Cell($rule['width [mm]'],$rule['height [mm]'],$rule['text'],0,0,$rule['alignment']);
