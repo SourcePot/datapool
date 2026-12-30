@@ -17,8 +17,10 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
     private const APP_ACCESS='ADMIN_R';
     private const CLASS_LINE_REGEX="/class\s+([A-Za-z]+)\s+implements\s+/";
     private const APP_ACCESS_REGEX="/private const APP_ACCESS='([^´;]+)'/";
-    private const APP_DEF_REGEX="/return\s\['Category'=>'([^']+)','Emoji'=>'([^']+)','Label'=>'([^']+)','Read'=>([A-Z_\']+|self::APP_ACCESS),'Class'=>/";
+    private const APP_DEF_REGEX="/return\s\['Category'=>'([^']+)','Emoji'=>'((?:[^'\\\\]|\\\\.)+)','Label'=>'((?:[^'\\\\]|\\\\.)+)','Read'=>([A-Z_\']+|self::APP_ACCESS),'Class'=>/";
     private const APP_NAMESPACE_CLASSNAME="/namespace\s([^\s]+)\s*;\s+class\s([^\s]+)/";
+    // names PHP refuses as class name when the file is loaded, all other reserved names are syntax errors
+    private const RESERVED_CLASS_NAMES=['self','parent','int','float','bool','string','true','false','null','void','iterable','object','mixed','never'];
     private const MAX_FTP_FILES_TO_SHOW=10;
     private const CORE_APPS=[
         'SourcePot\Datapool\GenericApps\Documents'=>TRUE,
@@ -111,7 +113,7 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
                     }
                 }
             } else {
-                $this->oc['SourcePot\Datapool\Foundation\Logging']->addLog(['msg'=>'Import file missing','priority'=>10,'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__]);
+                $this->oc['logger']->log('notice','Import failed, import file missing');
             }
         } else if (isset($formData['cmd']['renew'])){
             $objectListFile=$GLOBALS['dirs']['setup'].'objectList.csv';
@@ -198,11 +200,17 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
                 $newClassName=preg_replace('/[^A-Za-z]/','',$appData['Label']);
                 $replacementStr="class ".$newClassName." implements ";
                 $newClassStr=preg_replace(self::CLASS_LINE_REGEX,$replacementStr,$newClassStr);
-                // replace app definition array
-                $replacementStr="return ['Category'=>'".(($class==='GenericApps')?'Apps':'Data')."','Emoji'=>'".$appData['Emoji']."','Label'=>'".$appData['Label']."','Read'=>'".$appData['Read']."','Class'=>";
-                $newClassStr=preg_replace(self::APP_DEF_REGEX,$replacementStr,$newClassStr);
-                // save new class file
-                $newFile=$fileMeta['dir'].'/'.$newClassName.'.php';            
+                // replace app definition array, a callback is used because "$" and "\" have a special meaning in replacement strings
+                $replacementStr="return ['Category'=>'".((basename($fileMeta['dir'])==='GenericApps')?'Apps':'Data')."','Emoji'=>".var_export(strval($appData['Emoji']??''),TRUE).",'Label'=>".var_export(strval($appData['Label']),TRUE).",'Read'=>".var_export(strval($appData['Read']??''),TRUE).",'Class'=>";
+                $newClassStr=preg_replace_callback(self::APP_DEF_REGEX,fn(array $match):string=>$replacementStr,$newClassStr);
+                // save new class file, the file is loaded with each request, i.e. an invalid file would stop the web app
+                $newFile=$fileMeta['dir'].'/'.$newClassName.'.php';
+                $error=$this->getAppFileError($newClassName,$newClassStr,$newFile,isset($formData['cmd']['updateApp'])?$fileMeta['file']:'');
+                if ($error!==''){
+                    $this->oc['logger']->log('warning','App "{Label}" was not saved: {error}',['Label'=>$appData['Label'],'error'=>$error]);
+                    $arr['html']=($arr['html']??'').$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'p','element-content'=>'App "'.$appData['Label'].'" was not saved: '.$error]);
+                    return $this->appManagementHtml($arr);
+                }
                 file_put_contents($newFile,$newClassStr);
                 unlink($GLOBALS['dirs']['setup'].'objectList.csv');
                 // add to oc
@@ -220,7 +228,37 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
             unlink($fileMeta['file']);
             unlink($GLOBALS['dirs']['setup'].'objectList.csv');
         }
-        // html creation
+        return $this->appManagementHtml($arr);
+    }
+
+    /**
+    * @return string The reason why the app file must not be saved or an empty string if the file is valid
+    */
+    private function getAppFileError(string $className,string $classStr,string $newFile,string $currentFile):string
+    {
+        if ($className===''){
+            return 'the label must contain at least one letter A-Z';
+        }
+        if (in_array(strtolower($className),self::RESERVED_CLASS_NAMES,TRUE)){
+            return '"'.$className.'" is a reserved name';
+        }
+        // class names are case-insensitive
+        foreach(scandir(dirname($newFile))?:[] as $fileName){
+            if (strcasecmp($fileName,basename($newFile))!==0){continue;}
+            if ($currentFile==='' || $fileName!==basename($currentFile) || $fileName!==basename($newFile)){
+                return 'an app named "'.pathinfo($fileName,PATHINFO_FILENAME).'" exists already';
+            }
+        }
+        try{
+            token_get_all($classStr,TOKEN_PARSE);
+        } catch(\ParseError $e){
+            return '"'.$className.'" can not be used as name';
+        }
+        return '';
+    }
+
+    private function appManagementHtml(array $arr):array
+    {
         $arr['html']=$arr['html']??'';
         $matrices=['GenericApps'=>[],'DataApps'=>[]];
         foreach($this->oc as $class=>$obj){
@@ -262,6 +300,10 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
                     $btns.=$this->oc['SourcePot\Datapool\Foundation\Element']->element(['tag'=>'button','element-content'=>'&check;','keep-element-content'=>TRUE,'callingClass'=>__CLASS__,'callingFunction'=>__FUNCTION__,'key'=>['updateApp',$arr['class']]]);
                 }
                 $readR=trim($match[4]??$accessMatch[1]??'','\'"');
+                foreach([2,3] as $index){
+                    // reverse the escaping of var_export()
+                    $match[$index]=strtr($match[$index]??'',['\\\\'=>'\\','\\\''=>'\'']);
+                }
             } else {
                 $match=['-','-','-','-'];
             }
