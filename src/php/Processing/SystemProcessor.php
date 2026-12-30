@@ -379,7 +379,7 @@ class SystemProcessor implements \SourcePot\Datapool\Interfaces\Processor{
             }
             $targetValue=$this->oc['SourcePot\Datapool\Foundation\Computations']->convert($targetValue,$rule['Content']['Target data type']);
             $result['Commands'][$ruleKey]=['User'=>$this->placeholder['{Current User}'].'@'.$this->placeholder['{Hostname}'].':','Command'=>$command,'Result'=>(is_array($targetValue)?implode("\n",$targetValue):$targetValue),'Failed'=>$this->oc['SourcePot\Datapool\Tools\MiscTools']->bool2element($result_code??0)];
-            $this->add2placeholder('{COMMAND_RESULT_'.$ruleKey.'}',$result['Commands'][$ruleKey]['Result']);
+            $this->add2placeholder('{COMMAND_RESULT_'.$ruleKey.'}',strval($result['Commands'][$ruleKey]['Result']));
             if (($rule['Content']['Target column']??'')==='Write to file'){
                 $fileContent=is_array($targetValue)?implode("\n",$targetValue):$targetValue;
             } else {
