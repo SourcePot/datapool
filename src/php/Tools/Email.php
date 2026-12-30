@@ -325,7 +325,13 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $entry['Expires']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now','P10D');
             foreach($folder->messages()->since(Carbon::now()->subDays(7))->withHeaders()->withFlags()->withBody()->get() as $message){
                 $messageInboxId=$mailboxArr['host'].$mailboxArr['username'].$message->uid();
-                $context=$this->messageObj2entries($entry,$message,$messageInboxId,$context);
+                try{
+                    $context=$this->messageObj2entries($entry,$message,$messageInboxId,$context);
+                } catch(\Throwable $e){
+                    // a single faulty message must not stop the processing of the inbox
+                    $context['errors'].=(empty($context['errors'])?'':', ').$e->getMessage();
+                    $this->oc['logger']->log('warning','"{class}→{function}()": message "{uid}" of inbox "{inbox}" skipped: "{error}".',['class'=>__CLASS__,'function'=>__FUNCTION__,'uid'=>$message->uid(),'inbox'=>$inboxId,'error'=>$e->getMessage()]);
+                }
             }
         } catch(\Throwable $e){
             // e.g. server not reachable, login failed
@@ -443,9 +449,26 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             }            
         }
         // add date
-        $emailDate=$entry['Params']['Email']['date']['root']??$entry['Params']['Email']['received']['root']??('@'.time());
-        $entry['Date']=$this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime($emailDate,'',\SourcePot\Datapool\Root::DB_TIMEZONE);
+        $entry['Date']=$this->getEmailDate([$entry['Params']['Email']['date']['root']??'',$entry['Params']['Email']['received']['root']??'']);
         return $entry;
+    }
+
+    /**
+    * @return string The first valid date or the current date, the header is set by the sender and might contain an invalid date
+    */
+    private function getEmailDate(array $dates):string
+    {
+        foreach($dates as $date){
+            // remove a trailing comment, e.g. "(CET)"
+            $date=trim(preg_replace('/\s*\([^()]*\)\s*$/','',strval($date)));
+            if ($date===''){continue;}
+            try{
+                return $this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime($date,'',\SourcePot\Datapool\Root::DB_TIMEZONE);
+            } catch(\Exception $e){
+                continue;
+            }
+        }
+        return $this->oc['SourcePot\Datapool\Tools\MiscTools']->getDateTime('now');
     }
 
     /******************************************************************************************************************************************
