@@ -12,8 +12,6 @@ namespace SourcePot\Datapool\AdminApps;
 
 class Admin implements \SourcePot\Datapool\Interfaces\App{
     
-    private const INIT_ADMIN_EMAIL='admin@datapool.info';
-    private const INIT_JOB_EMAIL='job@datapool.info';
     private const APP_ACCESS='ADMIN_R';
     private const CLASS_LINE_REGEX="/class\s+([A-Za-z]+)\s+implements\s+/";
     private const APP_ACCESS_REGEX="/private const APP_ACCESS='([^´;]+)'/";
@@ -30,16 +28,17 @@ class Admin implements \SourcePot\Datapool\Interfaces\App{
     ];
     private const TEMPLATE_APPS=['GenericApps'=>'SourcePot\Datapool\GenericApps\Documents','DataApps'=>'SourcePot\Datapool\DataApps\Misc'];
     
+    // form fields of the web application settings, the default values are defined by Foundation\Backbone only
     private const APP_PARAMS=[
-        'pageTitle'=>['method'=>'element','tag'=>'input','type'=>'text','value'=>'Datapool'],
-        'metaViewport'=>['method'=>'element','tag'=>'input','type'=>'text','value'=>'width=device-width, initial-scale=1','style'=>['min-width'=>'50vw']],
-        'metaDescription'=>['method'=>'element','tag'=>'input','type'=>'text','value'=>'Web application for data processing','style'=>['min-width'=>'50vw']],
-        'metaRobots'=>['method'=>'element','tag'=>'input','type'=>'text','value'=>'index','style'=>['min-width'=>'50vw']],
-        'homePageContent'=>['method'=>'select','options'=>[''=>'None','imageShuffle'=>'Image shuffle','video'=>'Video (./www/assets/home.mp4)'],'value'=>'video','excontainer'=>TRUE],
+        'pageTitle'=>['method'=>'element','tag'=>'input','type'=>'text'],
+        'metaViewport'=>['method'=>'element','tag'=>'input','type'=>'text','style'=>['min-width'=>'50vw']],
+        'metaDescription'=>['method'=>'element','tag'=>'input','type'=>'text','style'=>['min-width'=>'50vw']],
+        'metaRobots'=>['method'=>'element','tag'=>'input','type'=>'text','style'=>['min-width'=>'50vw']],
+        'homePageContent'=>['method'=>'select','options'=>[''=>'None','imageShuffle'=>'Image shuffle','video'=>'Video (./www/assets/home.mp4)'],'excontainer'=>TRUE],
         'logLevel'=>['method'=>'select','options'=>\SourcePot\Datapool\Root::LOG_LEVEL,'excontainer'=>TRUE],
-        'emailWebmaster'=>['method'=>'element','tag'=>'input','type'=>'email','value'=>self::INIT_ADMIN_EMAIL],
-        'emailJob'=>['method'=>'element','tag'=>'input','type'=>'email','value'=>self::INIT_JOB_EMAIL],
-        'loginForm'=>['method'=>'select','value'=>1,'options'=>['Password','Pass icons'],'excontainer'=>TRUE],
+        'emailWebmaster'=>['method'=>'element','tag'=>'input','type'=>'email'],
+        'emailJob'=>['method'=>'element','tag'=>'input','type'=>'email'],
+        'loginForm'=>['method'=>'select','options'=>['Password','Pass icons'],'excontainer'=>TRUE],
         'Two-factor authentication'=>['method'=>'select','options'=>[0=>'Off',65532=>'All member',49152=>'All admins & content admins'],'excontainer'=>TRUE],
         'New users account registration'=>['method'=>'select','options'=>['Disabled','Enabled'],'excontainer'=>TRUE],
         'Spatie path to Xpdf pdftotext executable'=>['method'=>'element','tag'=>'input','type'=>'text','placeholder'=>'C:\Program Files\Xpdf\pdftotext.exe','style'=>['min-width'=>'50vw']],
