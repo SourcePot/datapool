@@ -163,6 +163,9 @@ final class Root{
         $this->oc['logger']=$this->configureMonologLogger($this->oc['logger']);
         $this->emptyLoggerCache();
         $this->builderProgress[hrtime(TRUE)]='logger initialized';
+        // must run before the init methods, some of them use the current user
+        $this->refreshCurrentUser();
+        $this->builderProgress[hrtime(TRUE)]='Current user refreshed';
         // invoke init methoods
         foreach($this->oc as $classWithNamespace=>$obj){
             if ($classWithNamespace===__CLASS__ || $classWithNamespace==='logger' || $classWithNamespace==='logger_1'){continue;}
@@ -208,6 +211,22 @@ final class Root{
             // get user from session
             $this->currentUser=$_SESSION['currentUser'];
         }
+    }
+
+    /**
+    * This method reloads a logged-in user from the database, i.e. changed privileges and deleted accounts take effect with the next request
+    */
+    private function refreshCurrentUser():void
+    {
+        $entryId=strval($this->currentUser['EntryId']??'');
+        if ($entryId==='' || str_starts_with($entryId,'ANONYM_')){return;}
+        $selector=['Source'=>$this->oc['SourcePot\Datapool\Foundation\User']->getEntryTable(),'EntryId'=>$entryId];
+        $user=$this->oc['SourcePot\Datapool\Foundation\Database']->entryById($selector,TRUE);
+        if (empty($user)){
+            // account does not exist anymore -> anonymous user
+            $_SESSION['currentUser']=[];
+        }
+        $this->updateCurrentUser($user);
     }
 
     public function getCurrentUser():array
