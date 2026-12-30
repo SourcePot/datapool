@@ -14,6 +14,10 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     
     private const APP_ACCESS='ALL_MEMBER_R';
 
+    private const MEDIA_MAX_SIZE=52428800;  // 50 MB
+    private const MEDIA_TIMEOUT=30;         // seconds
+    private const MEDIA_MAX_REDIRECTS=5;
+
     private const SECTIONS=[
         // German
         'DE - Aktuelles'=>'DE - Aktuelles',
@@ -287,17 +291,17 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $tmpFile='';
             if (isset($src)){
                 // create file name from url
-                $urlComps=parse_url($src);
+                $urlComps=parse_url($src)?:[];
                 parse_str($urlComps['query']??'',$queryArr);
-                $fileNameComps=pathinfo($urlComps['path']);
+                $fileNameComps=pathinfo($urlComps['path']??'');
                 $entry['Params']['Feed item']['Item media query']=$queryArr;
                 $fileName=preg_replace('/[^A-Za-z0-9]/','_',$entry['Name']??'Entry Name missing');
                 // store media file
                 // the extension comes from the feed url and the tmp dir is public: never keep an executable extension
                 $tmpExtension=$this->oc['SourcePot\Datapool\Foundation\Filespace']->safePublicExtension($fileNameComps['extension']??'','file');
-                $tmpFile=$tmpDir.$fileName.'.'.$tmpExtension;
-                $fileContent=file_get_contents($src);
+                $fileContent=$this->loadMedia($src);
                 if (!empty($fileContent)){
+                    $tmpFile=$tmpDir.$fileName.'.'.$tmpExtension;
                     file_put_contents($tmpFile,$fileContent);
                 }
             }
@@ -315,6 +319,75 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
             $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" feed processing for "{url}" finished with errors: {errors}.',$context);
         }
         return $context['itemCount'];
+    }
+
+    /**
+    * Downloads a media file linked by a feed. The url comes from outside and must not be trusted:
+    * only http(s) is allowed and the server must have a public IP address, both is checked for each redirect too.
+    * @return string The file content or an empty string if the download was refused or failed
+    */
+    private function loadMedia(string $url):string
+    {
+        $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'mediaUrl'=>$url,'msg'=>'too many redirects'];
+        try {
+            $client=new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\CurlHandler())]);
+            $uri=new \GuzzleHttp\Psr7\Uri($url);
+            for($request=0;$request<=self::MEDIA_MAX_REDIRECTS;$request++){
+                $ip=$this->getPublicIp($uri);
+                if ($ip===''){
+                    $context['msg']='"'.$uri.'" is not a public http(s) address';
+                    break;
+                }
+                $port=$uri->getPort()??($uri->getScheme()==='https'?443:80);
+                $response=$client->request('GET',$uri,[
+                    'connect_timeout'=>10,
+                    'timeout'=>self::MEDIA_TIMEOUT,
+                    'proxy'=>'',                // a proxy would resolve the host name again
+                    'allow_redirects'=>FALSE,   // redirects are followed by this loop
+                    'curl'=>[
+                        // connect to the checked IP address only, the host name is not resolved again
+                        CURLOPT_RESOLVE=>['*:'.$port.':'.$ip],
+                        CURLOPT_NOPROGRESS=>FALSE,
+                        CURLOPT_XFERINFOFUNCTION=>fn($ch,int $size,int $loaded):int=>intval(max($size,$loaded)>self::MEDIA_MAX_SIZE),
+                    ],
+                ]);
+                if ($response->getStatusCode()<300){
+                    return (string)$response->getBody();
+                }
+                $uri=\GuzzleHttp\Psr7\UriResolver::resolve($uri,new \GuzzleHttp\Psr7\Uri($response->getHeaderLine('Location')));
+            }
+        } catch (\GuzzleHttp\Exception\GuzzleException|\InvalidArgumentException $e) {
+            $context['msg']=$e->getMessage();
+        }
+        $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" did not load "{mediaUrl}": {msg}',$context);
+        return '';
+    }
+
+    /**
+    * @return string The IP address of the host or an empty string if the uri is not http(s) or any of its addresses is not public
+    */
+    private function getPublicIp(\Psr\Http\Message\UriInterface $uri):string
+    {
+        $host=trim($uri->getHost(),'[]');
+        if (!in_array($uri->getScheme(),['http','https'],TRUE) || $host===''){
+            return '';
+        }
+        if (filter_var($host,FILTER_VALIDATE_IP)){
+            $ips=[$host];
+        } else {
+            $ips=gethostbynamel($host)?:array_column(@dns_get_record($host,DNS_AAAA)?:[],'ipv6');
+        }
+        foreach($ips as $ip){
+            if (!filter_var($ip,FILTER_VALIDATE_IP,FILTER_FLAG_NO_PRIV_RANGE|FILTER_FLAG_NO_RES_RANGE|FILTER_FLAG_GLOBAL_RANGE)){
+                return '';
+            }
+            // public IPv6 addresses start with 2 or 3, others might contain an internal IPv4 address
+            if (str_contains($ip,':') && !in_array(bin2hex(inet_pton($ip))[0],['2','3'],TRUE)){
+                return '';
+            }
+        }
+        $ip=$ips[0]??'';
+        return str_contains($ip,':')?'['.$ip.']':$ip;
     }
 
     private function mapArray(array $in, $mapping):array
