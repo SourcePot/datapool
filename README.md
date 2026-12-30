@@ -153,6 +153,73 @@ In the _“examples”_ directory of this repository, you will find the file _�
 
 Any “dump file” can be imported this way, including backups of DataApps.
 
+## Updating the web application with Git
+The following steps update an existing installation to a newer release. Run all commands in the root directory of your installation, i.e. the directory containing `composer.json`. Use the operating system user who owns the files. On MS Windows you can use _Git Bash_.
+
+Git does not touch your database credentials, uploaded files, logs or the apps you have created yourself, because they are excluded through `.gitignore`.
+
+### Preparation (only once)
+`composer create-project` does not set up a Git repository. Connect your installation with the repository and replace `v4.41.0` with the release **you have currently installed**:
+```
+git init
+git remote add origin https://github.com/SourcePot/datapool.git
+git fetch --tags origin
+git reset v4.41.0
+git status
+```
+These commands do not change any of your files. `git status` lists the files which differ from the release, e.g. your own logo. If it lists many files you have never changed, you have probably selected the wrong release. In this case repeat `git reset` with a different release.
+
+### Update
+1. Read the notes of the new release: https://github.com/SourcePot/datapool/releases
+2. Pause the CRON-job which calls `job.php`.
+3. Create a backup of the database and of all files. The backup contains credentials, i.e. the target directory must not be publicly accessible. The example uses your home directory, adjust the database name and user:
+```
+mysqldump --single-transaction --no-tablespaces -u webpageuser -p webpage > ~/datapool_backup.sql
+cp -a . ~/datapool_backup
+```
+4. Check for files you have changed:
+```
+git status
+```
+If there are any **modified** files, set your changes aside with `git stash`. Files listed as **untracked**, e.g. `composer.lock`, can be ignored.
+
+5. Load the new release, replace `v4.41.1` with the release you want to install:
+```
+git fetch --tags origin
+git checkout v4.41.1
+composer update --no-dev
+```
+6. If you have used `git stash` in step 4, restore your changes with `git stash pop`.
+7. Delete the object list. It will be rebuilt when the web page is called and will then contain any new classes:
+```
+rm src/setup/objectList.csv
+```
+8. Open the web page, log in and check the logger as well as the directory `../src/debugging/` for new errors. Then reactivate the CRON-job.
+
+If you copy the web application to your web server using FTP, update your local copy as described above and upload it afterwards with the exception of the `../.git/`, `../src/setup/` and `../src/filespace/` directories. Then delete the file `../src/setup/objectList.csv` on the web server as well.
+
+>[!CAUTION]
+>Never run `git clean` with the option `-x` or `-X`. It would delete your credentials, uploaded files and your own apps.
+
+>[!NOTE]
+>Apps you have created under **Admin &rarr; Admin &rarr; App management** are copies of a template. They are kept but not updated.
+
+>[!TIP]
+>Test the update on a local copy first, before you update a publicly accessible server.
+
+### Going back to the previous release
+If the update fails, load the previous release and restore the package versions from your backup. If `git status` lists modified files, use `git stash` before and `git stash pop` afterwards:
+```
+git checkout v4.41.0
+cp ~/datapool_backup/composer.lock .
+composer install --no-dev
+rm -f src/setup/objectList.csv
+```
+If entries were changed or damaged, restore the database as well:
+```
+mysql -u webpageuser -p webpage < ~/datapool_backup.sql
+```
+
 # Under the Hood
  
 - Built around an **object collection** (`oc`) pattern — PHP class instances wired together at startup via `Root.php`
