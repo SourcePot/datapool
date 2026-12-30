@@ -17,7 +17,7 @@ interface Haystack{
     */
     
     /**
-    * Housekeeping method periodically executed by job.php (this script should be called once per minute through a CRON-job)
+    * Processes a query originating from Haystack and returns an array of relevant entries. The format of the returned entries is class specific, but should be documented in the implementing class.
     * @param    string $query needle; must not be empty
     * @param    int $limit Maximum number of results to return; can be left empty, then a class specific default value will be used
     * @param    array $tags Is an array of relevant tags liimiting the result space, tage-format ['tag name'=>'Tag description']; can be left empty
