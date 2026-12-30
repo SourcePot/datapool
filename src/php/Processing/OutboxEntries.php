@@ -27,6 +27,10 @@ class OutboxEntries implements \SourcePot\Datapool\Interfaces\Processor{
         'Add to'=>['method'=>'select','excontainer'=>TRUE,'value'=>'Subject','options'=>['Subject'=>'Subject','Message'=>'Message']],
     ];
         
+    // in seconds, 10 years, i.e. sent entries are not sent again
+    private const SENT_ID_LIFETIME=315360000;
+    private const SENT_STORE_PREFIX='outbox_';
+
     private $entryTable='';
     private $entryTemplate=[
         'Read'=>['type'=>'SMALLINT UNSIGNED','value'=>'ALL_MEMBER_R','Description'=>'This is the entry specific Read access setting. It is a bit-array.'],
@@ -118,6 +122,8 @@ class OutboxEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $btnArr['key']=['run'];
         $matrix['Commands']['Run']=$btnArr;
         $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'style'=>'clear:left;','hideHeader'=>TRUE,'hideKeys'=>TRUE,'keep-element-content'=>TRUE,'caption'=>'Outbox widget']);
+        // sent entries, the reset button allows to send these entries again
+        $arr['html'].=$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->app(['html'=>$this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreWidget(self::SENT_STORE_PREFIX.$arr['selector']['EntryId']),'icon'=>'Already sent']);
         foreach($result as $caption=>$matrix){
             $appArr=['html'=>$this->oc['SourcePot\Datapool\Tools\HTMLbuilder']->table(['matrix'=>$matrix,'hideHeader'=>FALSE,'hideKeys'=>FALSE,'keep-element-content'=>TRUE,'caption'=>$caption])];
             $appArr['icon']=$caption;
@@ -189,12 +195,17 @@ class OutboxEntries implements \SourcePot\Datapool\Interfaces\Processor{
             $result['Outbox statistics']=[
                 'Entry sent'=>['Value'=>0],
                 'Entry failed'=>['Value'=>0],
+                'Already sent and skipped'=>['Value'=>0],
             ];
             foreach($this->oc['SourcePot\Datapool\Foundation\Database']->entryIterator($callingElement['Content']['Selector'],TRUE,'Read','Date',FALSE) as $entry){
                 $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->updateProcessorResult($result,$entry);
                 if ($result['cntr']['timeLimitReached']){
                     break;
-                } else if (!$result['cntr']['isSkipRow']){
+                } else if ($result['cntr']['isSkipRow']){
+                    continue;
+                } else if ($this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreHasId(self::SENT_STORE_PREFIX.$callingElement['EntryId'],$entry['EntryId'])){
+                    $result['Outbox statistics']['Already sent and skipped']['Value']++;
+                } else {
                     $result=$this->processEntry($entry,$base,$callingElement,$result,$testRun);
                 }
             }
@@ -227,10 +238,13 @@ class OutboxEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $entry['Content']['Subject']=(empty($entry['Content']['Subject']))?$entry['Name']:$entry['Content']['Subject'];
         // create transmission
         if ($testRun){
-            $result['Outbox statistics']['Emails sent']['Value']++;    
+            $result['Outbox statistics']['Emails sent']['Value']=($result['Outbox statistics']['Emails sent']['Value']??0)+1;
         } else if ($this->oc[$outboxParams['Outbox class']]->send($outboxParams['Recipient'],$entry)){
             if (!empty(intval($outboxParams['When done']))){
                 $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($orgEntry,TRUE);
+            } else {
+                // the entry is kept, it must not be sent again with the next run
+                $this->oc['SourcePot\Datapool\Foundation\Queue']->idStoreAdd(self::SENT_STORE_PREFIX.$callingElement['EntryId'],$orgEntry['EntryId'],self::SENT_ID_LIFETIME);
             }
             $result['Statistics']['Entries moved (success)']['Value']++;
             $result['Outbox statistics']['Entry sent']['Value']++;  
