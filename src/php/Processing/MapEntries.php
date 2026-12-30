@@ -177,7 +177,8 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
         $base['Attachment name']=trim(date('Y-m-d His').' '.implode('-',$base['entryTemplates'][$params['Content']['Target']]??[]));
         $base['zipRequested']=strcmp($params['Content']['Mode']??'__MISSING__','zip')===0;
         $base['csvRequested']=strcmp($params['Content']['Mode']??'__MISSING__','csv')===0 || strcmp($params['Content']['Mode']??'__MISSING__','zip')===0;
-        $disableMaxExecutionTimeLimit=(current($base['mappingparams'])['Content']['Keep source entries']??FALSE || $base['zipRequested'] || $base['csvRequested']);
+        // csv and zip files are written at the end of the run, a time limit would lead to incomplete files
+        $disableMaxExecutionTimeLimit=((current($base['mappingparams'])['Content']['Keep source entries']??FALSE) || $base['zipRequested'] || $base['csvRequested']);
         // loop through source entries and parse these entries
         $result=$this->oc['SourcePot\Datapool\Foundation\DataExplorer']->initProcessorResult(__CLASS__,$testRun,$disableMaxExecutionTimeLimit);
         $result['Mapping statistics']=[
@@ -188,6 +189,7 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
             'Comment'=>['value'=>''],
         ];
         // loop through entries
+        $processedEntryIds=[];
         if ($base['zipRequested']){
             $zipName=date('Y-m-d His').' '.__FUNCTION__.'.zip';
             $zipFile=$this->oc['SourcePot\Datapool\Foundation\Filespace']->getTmpDir().$zipName;
@@ -212,6 +214,7 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
                 }
             }
             // map entry
+            $mappedCount=$result['Mapping statistics']['Entries']['value'];
             $worksheet=$this->getSpreadsheetWorksheet($base);
             if ($worksheet===FALSE){
                 $result=$this->mapEntry($base,$sourceEntry,$result,$testRun,$callingElement);
@@ -230,6 +233,10 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
                         $result=$this->mapEntry($base,$sourceEntry,$result,$testRun,$callingElement);
                     }
                 }
+            }
+            // only entries with Content are added to the csv file
+            if ($result['Mapping statistics']['Entries']['value']>$mappedCount && isset($result['targetEntry']['Content'])){
+                $processedEntryIds[]=$sourceEntry['EntryId'];
             }
         } // end of entry loop
         if ($base['csvRequested'] || $base['zipRequested']){
@@ -262,8 +269,15 @@ class MapEntries implements \SourcePot\Datapool\Interfaces\Processor{
         if (($base['csvRequested'] || $base['zipRequested']) && empty($params['Content']['Keep source entries'])){
             if ($testRun){
                 // a test run must not delete anything
+            } else if ($result['cntr']['timeLimitReached']){
+                $result['Mapping statistics']['Comment']['value']='Time limit reached, source entries were kept';
+                $this->oc['logger']->log('warning','Function "{class} &rarr; {function}()" reached the time limit, source entries were kept',['class'=>__CLASS__,'function'=>__FUNCTION__]);
             } else if ($failedFileCount===$this->oc['SourcePot\Datapool\Foundation\Filespace']->getFailedFileCount()){
-                $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries($callingElement['Content']['Selector'],TRUE);
+                // delete processed entries only, entries added while the run was in progress are not part of the output file
+                foreach($processedEntryIds as $entryId){
+                    if (empty($entryId)){continue;}
+                    $this->oc['SourcePot\Datapool\Foundation\Database']->deleteEntries(['EntryId'=>$entryId]+$callingElement['Content']['Selector'],TRUE);
+                }
             } else {
                 $result['Mapping statistics']['Comment']['value']='Saving the output file failed, source entries were kept';
                 $this->oc['logger']->log('error','Function "{class} &rarr; {function}()" failed to save the output file, source entries were kept',['class'=>__CLASS__,'function'=>__FUNCTION__]);
