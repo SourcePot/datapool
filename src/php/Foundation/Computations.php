@@ -570,7 +570,7 @@ class Computations{
             return boolval($valueA&$valueB);
         } else if ($condition==='||'){
             return boolval($valueA|$valueB);
-        } else if ($condition==='^'){
+        } else if ($condition==='^' || $condition==='xor'){
             return boolval($valueA^$valueB);
         } else if ($condition==='~'){
             return $valueA==-1*$valueB;
