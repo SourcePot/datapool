@@ -86,7 +86,7 @@ This software is designed to run on a web server, i.e. the user interface is the
 
 The web application requires:
 1. a **server** software (e.g. Apache, nginx installed on a web server or local computer), 
-2. **PHP 8+** and 
+2. **PHP 8.2+** and 
 3. a **database** (and a database user, which will be used by the web application). 
 
 To run Datapool on your computer as local host, you could install XAMPP Apache + MariaDB + PHP + Perl (see https://www.apachefriends.org/). The following example uses XAMPP as the software environment. This works well as local host on a MS Windows computer or Linux system (e.g. Debian).
