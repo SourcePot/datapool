@@ -468,19 +468,29 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         $mapping=(is_array($mapping))?$mapping:[(string)$mapping];
         $flatIn=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($in);
         $leafesIn=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatArrLeaves($flatIn);
-        $out=[];
+        $out=$exactMatch=[];
         foreach($leafesIn as $key=>$value){
             if (empty($value)){continue;}
+            $key=strval($key);
             preg_match('/\ssrc="([^"]+)"/',$value,$match);
             if (!empty($match[1])){
                 $key='url';
                 $value=$match[1];
             }
-            foreach($mapping as $fromKey=>$toKey){
-                if (strpos(strval($key),$fromKey)===FALSE){continue;}
-                $out[$toKey]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags((string)$value);
-                break;
+            if (isset($mapping[$key])){
+                $toKey=$mapping[$key];
+                $exactMatch[$toKey]=TRUE;
+            } else {
+                // fallback: the key contains a mapping key, e.g. "media:title", this must not replace an exact match, e.g. "width" contains "id"
+                $toKey=NULL;
+                foreach($mapping as $fromKey=>$mappedKey){
+                    if (strpos($key,strval($fromKey))===FALSE){continue;}
+                    $toKey=$mappedKey;
+                    break;
+                }
+                if ($toKey===NULL || isset($exactMatch[$toKey])){continue;}
             }
+            $out[$toKey]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags((string)$value);
         }
         return $out;
     }
