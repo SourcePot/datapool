@@ -12,7 +12,6 @@ namespace SourcePot\Datapool\Foundation;
 
 use DateTimeZone;
 use Monolog\LogRecord;
-use Monolog\Level;
 
 class Logger implements \SourcePot\Datapool\Interfaces\Job{
 
