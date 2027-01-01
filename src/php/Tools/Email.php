@@ -294,7 +294,7 @@ class Email implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                         $matrix[$folder->name()][$key]=$value;
                     }
                     if (stripos($folder->name(),$folderName)!==FALSE){
-                        $matrix[$folder->name()]['trStyle']=['background-color'=>'#ccc'];
+                        $matrix[$folder->name()]['trStyle']=['background-color'=>'var(--bgColorA)'];
                     }
                 }
             } catch(\Throwable $e){
