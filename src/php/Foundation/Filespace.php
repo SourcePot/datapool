@@ -14,7 +14,6 @@ class Filespace implements \SourcePot\Datapool\Interfaces\Job{
 
     private $oc=[];
     
-    const ENV_FILE='env.json';
     private const MAX_AGE=[
         'dirs'=>[
             '__IMMEDIATELY__'=>60,

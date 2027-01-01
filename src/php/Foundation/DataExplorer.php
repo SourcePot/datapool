@@ -29,9 +29,6 @@ class DataExplorer implements \SourcePot\Datapool\Interfaces\Job{
         'canvas-symbol'=>'Symbol',
         'canvas-special'=>'Special function',
     ];
-    private const DYNAMIC_STYLE_TEMPLATE=[
-        'color'=>'rgb({{VALUE}},0,0)',
-    ];
 
     private const SELECTED_CANVAS_ELEMENT_STYLE=[
         'box-shadow'=>'0px 0px 10px 10px var(--blue)',
