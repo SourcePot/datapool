@@ -327,7 +327,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         foreach($items as $item){
             if (!is_array($item)){
                 $context['errors'][]='Parsing item failed, item is not an array';
-                break;
+                continue;
             }
             $item=$this->mapArray($item,self::ITEM_MAPPING);
             unset($link,$src);
@@ -463,34 +463,44 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
         return str_contains($ip,':')?'['.$ip.']':$ip;
     }
 
+    /**
+    * Maps the values of a feed or feed item to the keys provided by the mapping. If multiple values match the same key:
+    * an exact field name is preferred over a field name containing the mapping key and the item's own field over a nested field.
+    */
     private function mapArray(array $in, $mapping):array
     {
         $mapping=(is_array($mapping))?$mapping:[(string)$mapping];
         $flatIn=$this->oc['SourcePot\Datapool\Tools\MiscTools']->arr2flat($in);
-        $leafesIn=$this->oc['SourcePot\Datapool\Tools\MiscTools']->flatArrLeaves($flatIn);
-        $out=$exactMatch=[];
-        foreach($leafesIn as $key=>$value){
+        $out=$ranks=[];
+        foreach($flatIn as $flatKey=>$value){
             if (empty($value)){continue;}
-            $key=strval($key);
-            preg_match('/\ssrc="([^"]+)"/',$value,$match);
-            if (!empty($match[1])){
-                $key='url';
-                $value=$match[1];
+            $value=(string)$value;
+            $keyComps=explode(\SourcePot\Datapool\Root::ONEDIMSEPARATOR,strval($flatKey));
+            $key=array_pop($keyComps);
+            // an image within the text is used as media file, the text itself is kept
+            if (isset($mapping['url']) && preg_match('/\ssrc="([^"]+)"/',$value,$match)){
+                $out[$mapping['url']]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags($match[1]);
+                $ranks[$mapping['url']]=0;
             }
-            if (isset($mapping[$key])){
-                $toKey=$mapping[$key];
-                $exactMatch[$toKey]=TRUE;
-            } else {
+            $toKey=$mapping[$key]??NULL;
+            $rank=0;
+            if ($toKey===NULL){
                 // fallback: the key contains a mapping key, e.g. "media:title", this must not replace an exact match, e.g. "width" contains "id"
-                $toKey=NULL;
                 foreach($mapping as $fromKey=>$mappedKey){
                     if (strpos($key,strval($fromKey))===FALSE){continue;}
                     $toKey=$mappedKey;
                     break;
                 }
-                if ($toKey===NULL || isset($exactMatch[$toKey])){continue;}
+                if ($toKey===NULL){continue;}
+                $rank=1000;
             }
-            $out[$toKey]=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags((string)$value);
+            // media urls are nested by design, e.g. "media:thumbnail" -> "url": the last one is used
+            if ($toKey!=='src'){$rank+=count($keyComps);}
+            if ($rank>($ranks[$toKey]??PHP_INT_MAX)){continue;}
+            $value=$this->oc['SourcePot\Datapool\Tools\MiscTools']->stripTags($value);
+            if (trim($value)===''){continue;}   // e.g. a description containing an image only
+            $out[$toKey]=$value;
+            $ranks[$toKey]=$rank;
         }
         return $out;
     }
