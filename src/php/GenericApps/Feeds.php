@@ -91,6 +91,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     
     private $urlSelector=[];
     private $currentUrlEntryContent=[];
+    private $mediaClient=NULL;
 
     public function __construct(array $oc){
         $this->oc=$oc;
@@ -403,7 +404,8 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
     {
         $context=['class'=>__CLASS__,'function'=>__FUNCTION__,'mediaUrl'=>$url,'msg'=>'too many redirects'];
         try {
-            $client=new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\CurlHandler())]);
+            // one client for all media files: open connections are reused, they were opened to a checked IP address
+            $this->mediaClient??=new \GuzzleHttp\Client(['handler'=>\GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\CurlHandler())]);
             $uri=new \GuzzleHttp\Psr7\Uri($url);
             for($request=0;$request<=self::MEDIA_MAX_REDIRECTS;$request++){
                 $ip=$this->getPublicIp($uri);
@@ -412,7 +414,7 @@ class Feeds implements \SourcePot\Datapool\Interfaces\Job,\SourcePot\Datapool\In
                     break;
                 }
                 $port=$uri->getPort()??($uri->getScheme()==='https'?443:80);
-                $response=$client->request('GET',$uri,[
+                $response=$this->mediaClient->request('GET',$uri,[
                     'connect_timeout'=>10,
                     'timeout'=>self::MEDIA_TIMEOUT,
                     'proxy'=>'',                // a proxy would resolve the host name again
